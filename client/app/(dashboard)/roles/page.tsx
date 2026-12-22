@@ -18,7 +18,7 @@ import { Field, Input, Textarea } from "@/components/app/ui/form";
 import { Modal } from "@/components/app/ui/modal";
 import { PageHeader } from "@/components/app/ui/page-header";
 import { SearchInput } from "@/components/app/ui/search-input";
-import { type Role, createRole, deleteRole, listRoles } from "@/lib/api";
+import { type Role, createRole, deleteRole, errorMessage, listRoles } from "@/lib/api";
 
 const EMPTY_FORM = {
   role_name: "",
@@ -43,7 +43,7 @@ export default function RolesPage() {
     listRoles()
       .then(setRoles)
       .catch((e) => {
-        setMsg(String(e));
+        setMsg(errorMessage(e));
         setMsgType("error");
       })
       .finally(() => setLoading(false));
@@ -63,7 +63,7 @@ export default function RolesPage() {
       setMsgType("success");
       load();
     } catch (err) {
-      setMsg(String(err));
+      setMsg(errorMessage(err));
       setMsgType("error");
     } finally {
       setSubmitting(false);
@@ -76,7 +76,7 @@ export default function RolesPage() {
       setSelected(null);
       load();
     } catch (err) {
-      setMsg(String(err));
+      setMsg(errorMessage(err));
       setMsgType("error");
     }
   };

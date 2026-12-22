@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 
 from src.api.concurrency import EMBED_TIMEOUT_SEC, run_blocking
-from src.api.deps import get_cache, get_storage
+from src.api.auth import can_edit_shared
+from src.api.deps import get_cache, get_storage, require_auth
 from src.api.limits import MAX_DOCUMENT_BYTES, MAX_QUERY_CHARS, enforce_max_bytes
 from src.api.models import (
     ContextResponse,
@@ -19,11 +22,16 @@ from src.cache import BodhiCache
 from src.rag import extract_topics, extract_profile_data, ingest_document, retrieve_context
 from src.storage import BodhiStorage
 
-router = APIRouter(prefix="/api/documents", tags=["documents"])
+log = logging.getLogger("bodhi.api.documents")
+
+# Every route here spends embedding/LLM credits or edits shared interview context.
+router = APIRouter(
+    prefix="/api/documents", tags=["documents"], dependencies=[Depends(require_auth)]
+)
 
 
 @router.post("/ingest", response_model=IngestResponse)
-async def ingest_text(
+def ingest_text(
     body: IngestRequest,
     storage: BodhiStorage = Depends(get_storage),
 ):
@@ -44,6 +52,7 @@ async def upload_file(
     file: UploadFile = File(...),
     storage: BodhiStorage = Depends(get_storage),
     cache: BodhiCache | None = Depends(get_cache),
+    user_id: str = Depends(require_auth),
 ):
     """Upload a PDF, DOCX, or TXT file. Extracts text, ingests into RAG,
     and caches suggested interview topics in Redis."""
@@ -88,23 +97,33 @@ async def upload_file(
         # Extract structured profile data and upsert to database
         profile_data = await asyncio.to_thread(extract_profile_data, text, company, role)
         if profile_data and (profile_data.get("tech_stack") or profile_data.get("hiring_patterns") or profile_data.get("description")):
+            taken = any(
+                p["role"].lower() == role.lower() and p.get("experience_level") == "Mid-Level"
+                and not can_edit_shared(p.get("contributed_by"), user_id)
+                for p in storage.get_company_profiles(company)
+            )
+            # A document must not be a way to overwrite someone else's profile.
+            if taken:
+                return UploadResponse(
+                    chunks_ingested=n, topics_extracted=topics, profile_extracted=profile_data
+                )
             storage.upsert_company_profile(
                 company_name=company,
                 role=role,
                 description=profile_data.get("description", ""),
                 hiring_patterns=profile_data.get("hiring_patterns", ""),
                 tech_stack=profile_data.get("tech_stack", ""),
-                contributed_by="bodhi-upload",
+                contributed_by=user_id,
             )
             storage.upsert_entity(
                 company_name=company,
                 description=profile_data.get("description", ""),
                 hiring_patterns=profile_data.get("hiring_patterns", ""),
                 tech_stack=profile_data.get("tech_stack", ""),
-                contributed_by="bodhi-upload",
+                contributed_by=user_id,
             )
     except Exception as e:
-        print(f"Error during extraction step: {e}")
+        log.warning("Topic/profile extraction failed: %s", e)
 
     return UploadResponse(
         chunks_ingested=n, 
@@ -138,7 +157,7 @@ async def search_documents(
 
 
 @router.get("/context", response_model=ContextResponse)
-async def get_context(
+def get_context(
     company: str,
     role: str = "general",
     storage: BodhiStorage = Depends(get_storage),
@@ -156,7 +175,7 @@ async def get_context(
 
 
 @router.get("/topics", response_model=TopicsResponse)
-async def get_topics(
+def get_topics(
     company: str,
     role: str = "general",
     cache: BodhiCache | None = Depends(get_cache),

@@ -32,7 +32,7 @@ When Bodhi asks a coding or Data Structures/Algorithms (DSA) question, an intera
 
 
 ### 2. Real-Time Proctoring & Behavioral Analysis
-Our computer-vision pipeline monitors the candidate at 1 FPS. If a user looks away, opens another tab, or uses a phone, Bodhi's proctoring system flags the violation and updates the candidate's trust rating instantly.
+Face tracking runs in the browser, so video never leaves the device. Looking away, leaving the frame, using a phone or switching tabs is noted and appears in the report.
 
 
 
@@ -56,7 +56,31 @@ At the end of the session, Bodhi generates a rigorous, multi-dimensional perform
 *   **Resume Parsing & Gap Analysis:** Upload a resume and Job Description. Bodhi automatically finds the gaps and tailors the interview questions to probe specific weak points.
 *   **RAG-Powered Context:** Ingests Company and Role profiles to ground the AI's questioning in real-world, company-specific contexts.
 *   **Phase Memory Compaction:** As the interview progresses, Bodhi summarizes previous phases, allowing it to naturally reference earlier answers (e.g., *"Earlier you mentioned caching, how would that apply here?"*).
-*   **Real-Time Audio Streaming:** Energy-gated Voice Activity Detection (VAD) coupled with auto-chunking ensures natural, hands-free conversation without ever pressing an "Enter" key.
+*   **Real-Time Audio Streaming:** The browser streams your microphone to Deepgram and plays speech back as it is generated. You can interrupt Bodhi mid-sentence, or type an answer instead.
+*   **Keeps Going:** If the main voice or LLM provider fails, a backup takes over. A dropped connection resumes the same interview.
+
+---
+
+## 🧑‍💻 Run It Locally
+
+You need Python 3.10+, Node 20+, a Postgres database with `pgvector`, a Clerk app, and Deepgram, Sarvam and Gemini (or OpenRouter) keys. Redis is optional.
+
+```bash
+# API, on http://localhost:8000
+cd backend
+cp .env.example .env            # fill in the keys
+pip install -r requirements.hf.txt   # requirements.txt adds the heavy server-side vision models
+uvicorn src.api.app:app --port 8000
+
+# Web app, on http://localhost:3000
+cd client                       # needs .env.local with NEXT_PUBLIC_API_URL and the Clerk keys
+npm install
+npm run dev
+```
+
+Set `PROCTORING_ENABLED=false` when you install `requirements.hf.txt`; proctoring runs in the browser.
+
+Tests use fake providers and need no keys or database: `pip install pytest pytest-asyncio`, then `cd backend && python -m pytest tests`.
 
 ---
 *Built to redefine technical and behavioral screening.*

@@ -1,18 +1,64 @@
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
 
-type ClerkWindow = typeof window & {
-  Clerk?: { session?: { getToken: () => Promise<string | null> } };
-};
+declare global {
+  interface Window {
+    Clerk?: { session?: { getToken(): Promise<string | null> } | null };
+  }
+}
+
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/** The message to show a person for any thrown value. */
+export const errorMessage = (err: unknown) =>
+  err instanceof Error ? err.message : "Something went wrong. Please try again.";
+
+/** Build a WebSocket URL. Browsers can't set headers on one, so the token goes
+ *  in the query string. */
+export function socketUrl(path: string, token: string | null) {
+  const base = (BASE || "http://localhost:8000").replace(/^http/, "ws");
+  return `${base}${path}${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+}
+
+async function toApiError(res: Response): Promise<ApiError> {
+  if (res.status === 401) return new ApiError(401, "Your session has expired. Sign in again.");
+  if (res.status === 429) return new ApiError(429, "Too many requests. Wait a minute and try again.");
+  const body = await res.json().catch(() => null);
+  // `detail` is a string for our own errors and a list for validation errors.
+  const detail = Array.isArray(body?.detail)
+    ? body.detail.map((d: { loc: string[]; msg: string }) => `${d.loc.at(-1)}: ${d.msg}`).join(". ")
+    : body?.detail;
+  return new ApiError(res.status, detail || "The server had a problem. Please try again.");
+}
+
+async function send(path: string, init?: RequestInit, authToken?: string): Promise<Response> {
+  const headers = authToken
+    ? new Headers({ ...init?.headers, Authorization: `Bearer ${authToken}` })
+    : await getAuthHeaders(init?.headers);
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { ...init, headers });
+  } catch {
+    throw new ApiError(0, "Can't reach the server. Check your connection and try again.");
+  }
+  if (!res.ok) throw await toApiError(res);
+  return res;
+}
 
 export async function getAuthHeaders(initHeaders?: HeadersInit): Promise<Headers> {
   const headers = new Headers(initHeaders);
   if (typeof window !== "undefined") {
     try {
-      const token = await (window as ClerkWindow).Clerk?.session?.getToken();
+      const token = await window.Clerk?.session?.getToken();
       if (token) {
         headers.set("Authorization", `Bearer ${token}`);
       }
     } catch {
+      // Silently continue — anonymous request
     }
   }
   return headers;
@@ -23,19 +69,12 @@ async function request<T>(
   init?: RequestInit,
   authToken?: string
 ): Promise<T> {
-  const headers = authToken
-    ? new Headers({ ...init?.headers, Authorization: `Bearer ${authToken}` })
-    : await getAuthHeaders(init?.headers);
-
-  const res = await fetch(`${BASE}${path}`, { ...init, headers });
-  if (!res.ok) {
-    const text = await res.text().catch(() => res.statusText);
-    throw new Error(`${res.status}: ${text}`);
-  }
+  const res = await send(path, init, authToken);
   if (res.status === 204) return undefined as unknown as T;
   return res.json();
 }
 
+// ── Users ───────────────────────────────────────────────
 
 export interface UserSyncResponse {
   user_id: string;
@@ -79,30 +118,38 @@ export interface UserProfileResponse {
   experience_level: string | null;
 }
 
-export const getUserProfile = (authToken?: string) =>
-  request<UserProfileResponse>("/api/users/me/profile", undefined, authToken);
-
-export const downloadResumeBlob = async (authToken?: string) => {
-  const headers: Record<string, string> = {};
-  if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
-
-  const res = await fetch("/api/users/me/resume/download", { headers });
-  if (!res.ok) throw new Error("Failed to download resume");
-  
-  const blob = await res.blob();
-  
-  let filename = "resume.pdf";
-  const disposition = res.headers.get("Content-Disposition");
-  if (disposition && disposition.indexOf("filename=") !== -1) {
-    const filenameMatch = disposition.match(/filename="?([^"]+)"?/);
-    if (filenameMatch && filenameMatch.length === 2) {
-      filename = filenameMatch[1];
-    }
-  }
-
-  return { blob, filename };
+export const getUserProfile = async (authToken?: string): Promise<UserProfileResponse> => {
+  const user = await request<Omit<UserProfileResponse, "resume_data"> & { resume_data: ParsedResume | null }>(
+    "/api/users/me/profile", undefined, authToken
+  );
+  return { ...user, resume_data: user.resume_data && toCandidateProfile(user.resume_data) };
 };
 
+export const updateUserName = (full_name: string) => putJson("/api/users/me/name", { full_name });
+
+export const updateUserExperience = (experience_level: string) =>
+  putJson("/api/users/me/experience", { experience_level });
+
+const putJson = (path: string, body: unknown) =>
+  request<void>(path, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export const downloadResume = async (filename: string | null) =>
+  saveBlob(await (await send("/api/users/me/resume/download")).blob(), filename || "resume.pdf");
+
+// ── Roles ────────────────────────────────────────────────
 
 export interface Role {
   id: number;
@@ -131,6 +178,7 @@ export const createRole = (data: {
 export const deleteRole = (name: string) =>
   request<void>(`/api/roles/${encodeURIComponent(name)}`, { method: "DELETE" });
 
+// ── Companies ────────────────────────────────────────────
 
 export interface CompanyProfile {
   id: number;
@@ -167,6 +215,7 @@ export const deleteCompany = (name: string, role: string, experience_level: stri
     { method: "DELETE" }
   );
 
+// ── Documents ────────────────────────────────────────────
 
 export interface IngestResponse {
   chunks_ingested: number;
@@ -228,40 +277,69 @@ export const getTopics = (company: string, role: string) =>
     `/api/documents/topics?company=${encodeURIComponent(company)}&role=${encodeURIComponent(role)}`
   );
 
+// ── Resumes ──────────────────────────────────────────────
 
 export interface CandidateProfile {
   name: string;
   email: string | null;
   phone: string | null;
   summary: string | null;
-  skills?: string[];
-  experience?: Array<{
+  skills: string[];
+  experience: Array<{
     title: string;
     company: string;
     duration: string;
     description: string;
   }>;
-  education?: Array<{
+  education: Array<{
     degree: string;
     institution: string;
     year: string;
   }>;
-  projects?: Array<{
-    name: string;
-    description: string;
-    technologies: string[];
+}
+
+/** What the resume parser stores. The model fills it in, so anything can be missing. */
+interface ParsedResume {
+  full_name?: string;
+  professional_summary?: string;
+  contact?: { email?: string | null; phone?: string | null };
+  technical_skills?: string[];
+  work_experience?: Array<{
+    title?: string; company?: string; start_date?: string | null; end_date?: string | null; highlights?: string[];
+  }>;
+  education?: Array<{
+    degree?: string; field?: string | null; institution?: string; graduation_year?: string | null;
   }>;
 }
+
+const toCandidateProfile = (resume: ParsedResume): CandidateProfile => ({
+  name: resume.full_name ?? "",
+  email: resume.contact?.email ?? null,
+  phone: resume.contact?.phone ?? null,
+  summary: resume.professional_summary ?? null,
+  skills: resume.technical_skills ?? [],
+  experience: (resume.work_experience ?? []).map((job) => ({
+    title: job.title ?? "",
+    company: job.company ?? "",
+    duration: [job.start_date, job.end_date].filter(Boolean).join(" – "),
+    description: (job.highlights ?? []).join(" "),
+  })),
+  education: (resume.education ?? []).map((school) => ({
+    degree: [school.degree, school.field].filter(Boolean).join(", "),
+    institution: school.institution ?? "",
+    year: school.graduation_year ?? "",
+  })),
+});
 
 export interface ResumeUploadResponse {
   user_id: string;
   profile: CandidateProfile;
 }
 
-export const uploadResume = (file: File, authToken?: string) => {
+export const uploadResume = async (file: File, authToken?: string): Promise<ResumeUploadResponse> => {
   const form = new FormData();
   form.append("file", file);
-  return request<ResumeUploadResponse>(
+  const { user_id, profile } = await request<{ user_id: string; profile: ParsedResume }>(
     "/api/resumes/upload",
     {
       method: "POST",
@@ -269,24 +347,23 @@ export const uploadResume = (file: File, authToken?: string) => {
     },
     authToken
   );
+  return { user_id, profile: toCandidateProfile(profile) };
 };
 
-export const getResumeProfile = (userId: string) =>
-  request<CandidateProfile>(`/api/resumes/${userId}`);
+export const getResumeProfile = async (userId: string) =>
+  toCandidateProfile(
+    (await request<{ professional_summary: ParsedResume }>(`/api/resumes/${userId}`)).professional_summary
+  );
 
+// ── Interviews ───────────────────────────────────────────
 
-export interface InterviewStart {
-  session_id: string;
-  greeting_text: string;
-  greeting_audio_b64: string;
-}
-export interface MessageReply {
-  transcript: string;
-  reply_text: string;
-  reply_audio_b64: string;
-  phase: string;
-  should_end: boolean;
-}
+export const DEMO_PHASES = ["intro", "technical", "behavioral", "dsa", "project"] as const;
+export type DemoPhase = (typeof DEMO_PHASES)[number];
+
+/** Interviews without a company are stored under this name. */
+export const companyLabel = (company: string | null | undefined) =>
+  company && company !== "General" ? company : "";
+
 export interface SessionState {
   session_id: string;
   phase: string;
@@ -294,11 +371,6 @@ export interface SessionState {
   phase_scores: Record<string, unknown>;
   company: string;
   role: string;
-}
-export interface SessionEnd {
-  session_id: string;
-  summary: string;
-  overall_score: number | null;
 }
 
 export interface InterviewPrepare {
@@ -314,8 +386,8 @@ export const prepareInterview = (data: {
   user_id?: string;
   jd_text?: string;
   interviewer_persona?: "bodhi" | "riya";
-  demo_mode?: boolean;
-  demo_phase?: string;
+  demo_phase?: DemoPhase;
+  /** Every round, but one question each. */
   quick_demo?: boolean;
 }) =>
   request<InterviewPrepare>("/api/interviews/prepare", {
@@ -324,146 +396,10 @@ export const prepareInterview = (data: {
     body: JSON.stringify(data),
   });
 
-export const startInterview = (data: {
-  candidate_name?: string;
-  company?: string;
-  role?: string;
-  experience_level?: string;
-  mode?: "standard" | "option_a";
-  user_id?: string;
-  jd_text?: string;
-}) =>
-  request<InterviewStart>("/api/interviews", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
-
-export const sendMessage = (sessionId: string, text: string) =>
-  request<MessageReply>(`/api/interviews/${sessionId}/message`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
-  });
-
-export const sendAudio = (sessionId: string, blob: Blob, filename = "audio.webm") => {
-  const form = new FormData();
-  form.append("file", blob, filename);
-  return request<MessageReply>(`/api/interviews/${sessionId}/audio`, {
-    method: "POST",
-    body: form,
-  });
-};
-
-export const getSession = (sessionId: string) =>
-  request<SessionState>(`/api/interviews/${sessionId}`);
-
 export const endInterview = (sessionId: string) =>
-  request<SessionEnd>(`/api/interviews/${sessionId}/end`, { method: "POST" });
+  request<void>(`/api/interviews/${sessionId}/end`, { method: "POST" });
 
-
-export interface SentimentMeta {
-  emotion?: string;
-  hf_emotion?: string;
-  hf_confidence?: number;
-  sentiment?: string;
-  speaking_rate_wpm?: number;
-  confidence_score?: number;
-  flags?: string[];
-}
-
-export interface StreamMeta {
-  session?: string;
-  text?: string;
-  transcript?: string;
-  phase?: string;
-  shouldEnd?: boolean;
-  sentiment?: SentimentMeta;
-}
-
-export function parseStreamHeaders(res: Response): StreamMeta {
-  const d = (key: string) => {
-    const v = res.headers.get(`X-Bodhi-${key}`);
-    return v ? decodeURIComponent(v) : undefined;
-  };
-
-  let sentiment: Record<string, unknown> | undefined;
-  const rawSentiment = d("Sentiment");
-  if (rawSentiment) {
-    try {
-      sentiment = JSON.parse(rawSentiment);
-    } catch {
-    }
-  }
-
-  return {
-    session: d("Session"),
-    text: d("Text"),
-    transcript: d("Transcript"),
-    phase: d("Phase"),
-    shouldEnd: d("End") === "true",
-    sentiment,
-  };
-}
-
-export const startInterviewStream = async (data: {
-  candidate_name?: string;
-  company?: string;
-  role?: string;
-  experience_level?: string;
-  mode?: "standard" | "option_a";
-  user_id?: string;
-  jd_text?: string;
-  interviewer_persona?: "bodhi" | "riya";
-  demo_mode?: boolean;
-  demo_phase?: string;
-  quick_demo?: boolean;
-}) => {
-  const headers = await getAuthHeaders({ "Content-Type": "application/json" });
-  
-  if (data.demo_mode && data.demo_phase) {
-    return fetch(`${BASE}/api/interviews/demo/${data.demo_phase}/start-stream`, {
-      method: "POST",
-      headers,
-    });
-  }
-  
-  return fetch(`${BASE}/api/interviews/start-stream`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(data),
-  });
-};
-
-export const sendMessageStream = async (sessionId: string, text: string) => {
-  const headers = await getAuthHeaders({ "Content-Type": "application/json" });
-  return fetch(`${BASE}/api/interviews/${sessionId}/message-stream`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ text }),
-  });
-};
-
-export const sendAudioStream = async (
-  sessionId: string,
-  blob: Blob,
-  filename = "audio.webm",
-  editorContent?: string
-) => {
-  const form = new FormData();
-  form.append("file", blob, filename);
-  if (editorContent && editorContent.trim()) {
-    form.append("editor_content", editorContent);
-  }
-  const headers = await getAuthHeaders();
-  return fetch(`${BASE}/api/interviews/${sessionId}/audio-stream`, {
-    method: "POST",
-    headers,
-    body: form,
-  });
-};
-
-
+// ── Interview Reports ────────────────────────────────────
 
 export interface InterviewReport {
   overall_grade: string;
@@ -513,7 +449,7 @@ export interface InterviewReport {
     total_data_points: number;
   };
   hiring_recommendation: string;
-  custom_metric_scores?: Record<string, unknown>;
+  custom_metric_scores?: Record<string, string>;
   session_info: {
     candidate_name: string;
     target_company: string;
@@ -525,48 +461,8 @@ export interface InterviewReport {
 export const getInterviewReport = (sessionId: string) =>
   request<InterviewReport>(`/api/interviews/${sessionId}/report`);
 
-export const downloadReportPDF = async (sessionId: string) => {
-  const headers = new Headers();
-  if (typeof window !== "undefined") {
-    try {
-      const token = await (window as ClerkWindow).Clerk?.session?.getToken();
-      if (token) headers.set("Authorization", `Bearer ${token}`);
-    } catch {}
-  }
-
-  const res = await fetch(`${BASE}/api/interviews/${sessionId}/report/pdf`, {
-    method: "GET",
-    headers,
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => res.statusText);
-    throw new Error(`${res.status}: ${text}`);
-  }
-
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `interview_report_${sessionId}.pdf`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-};
-
-
-
-export const startDemoInterviewStream = async (phase: string) => {
-  const headers = new Headers();
-  if (typeof window !== "undefined") {
-    try {
-      const token = await (window as ClerkWindow).Clerk?.session?.getToken();
-      if (token) headers.set("Authorization", `Bearer ${token}`);
-    } catch {}
-  }
-  return fetch(`${BASE}/api/interviews/demo/${phase}/start-stream`, {
-    method: "POST",
-    headers,
-  });
-};
+export const downloadReportPDF = async (sessionId: string) =>
+  saveBlob(
+    await (await send(`/api/interviews/${sessionId}/report/pdf`)).blob(),
+    `interview_report_${sessionId}.pdf`
+  );

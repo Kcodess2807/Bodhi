@@ -3,6 +3,7 @@
 import json
 import os
 import threading
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import psycopg2
@@ -145,11 +146,9 @@ class BodhiStorage:
             raise ValueError(
                 "DATABASE_URL not set. Add your NeonDB connection string to .env"
             )
-        # A psycopg2 connection is NOT thread-safe, so we keep a pool and hand
-        # each thread its own connection (cached in thread-local storage). This
-        # lets concurrent requests (FastAPI threadpool / run_in_executor) hit the
-        # DB without corrupting each other's cursor state. DB_POOL_MAX must be
-        # >= the server's worker-thread count to avoid pool exhaustion.
+        # Connections are borrowed per operation and always returned, so threads
+        # that exit can't leak them. ThreadedConnectionPool raises when empty, so
+        # the semaphore makes excess callers wait instead.
         max_conn = int(os.getenv("DB_POOL_MAX", "20"))
         self._pool = psycopg2.pool.ThreadedConnectionPool(
             minconn=1,
@@ -160,48 +159,41 @@ class BodhiStorage:
             keepalives_interval=10,
             keepalives_count=5,
         )
-        self._local = threading.local()
+        self._slots = threading.BoundedSemaphore(max_conn)
 
-    def _new_conn(self):
-        conn = self._pool.getconn()
-        conn.autocommit = True
-        return conn
-
-    @property
-    def conn(self):
-        """Return this thread's connection, borrowing one from the pool lazily."""
-        conn = getattr(self._local, "conn", None)
-        if conn is None:
-            conn = self._new_conn()
-            self._local.conn = conn
-        return conn
-
-    def _ensure_conn(self):
-        """Validate this thread's connection; replace it if the server dropped it."""
-        conn = getattr(self._local, "conn", None)
-        if conn is None:
-            self._local.conn = self._new_conn()
-            return
-        try:
-            with conn.cursor() as cur:
-                cur.execute("SELECT 1")
-        except Exception:
-            # Discard the broken connection and borrow a fresh one.
+    def _borrow(self):
+        """Return a live autocommit connection, replacing any the server dropped."""
+        while True:
+            conn = self._pool.getconn()
             try:
+                conn.autocommit = True
+                with conn.cursor() as cur:
+                    cur.execute("SELECT 1")
+                return conn
+            except psycopg2.Error:
+                # Stale pooled connection. Once those are drained getconn() dials a
+                # fresh one, and raises itself if the server is unreachable.
                 self._pool.putconn(conn, close=True)
-            except Exception:
-                pass
-            self._local.conn = self._new_conn()
+
+    @contextmanager
+    def _cursor(self, cursor_factory=None):
+        with self._slots:
+            conn = self._borrow()
+            try:
+                with conn.cursor(cursor_factory=cursor_factory) as cur:
+                    yield cur
+            finally:
+                self._pool.putconn(conn, close=bool(conn.closed))
 
     def init_tables(self) -> None:
         """Create tables if they don't exist."""
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(_DDL)
             # Safe migrations for existing databases
             for stmt in [
                 "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS clerk_user_id TEXT;",
                 "ALTER TABLE sessions ADD COLUMN IF NOT EXISTS report_data JSONB;",
+                "ALTER TABLE role_profiles ADD COLUMN IF NOT EXISTS contributed_by TEXT DEFAULT '';",
                 "ALTER TABLE company_profiles ADD COLUMN IF NOT EXISTS custom_metrics JSONB DEFAULT '[]';",
                 "ALTER TABLE company_profiles ADD COLUMN IF NOT EXISTS experience_level TEXT NOT NULL DEFAULT 'Mid-Level';",
                 "ALTER TABLE company_profiles DROP CONSTRAINT IF EXISTS company_profiles_company_name_role_key;",
@@ -210,16 +202,6 @@ class BodhiStorage:
             ]:
                 try:
                     cur.execute(stmt)
-                except Exception:
-                    pass
-
-            # Drop unused legacy tables
-            for tbl in [
-                "xp_log", "weekly_challenges", "user_stats", "answer_scores",
-                "phase_memories", "user_badges", "phase_results"
-            ]:
-                try:
-                    cur.execute(f"DROP TABLE IF EXISTS {tbl} CASCADE;")
                 except Exception:
                     pass
 
@@ -300,8 +282,7 @@ class BodhiStorage:
     def migrate_embedding_dimension(self) -> None:
         """One-time migration: drop and recreate company_documents for new vector(3072) dim.
         WARNING: This drops all existing embedded document data."""
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute("DROP TABLE IF EXISTS company_documents;")
             cur.execute("""
                 CREATE TABLE company_documents (
@@ -336,8 +317,7 @@ class BodhiStorage:
         clerk_user_id: str | None = None,
         user_profile_id: str | None = None,
     ) -> None:
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "INSERT INTO sessions (id, candidate_name, target_company, target_role, clerk_user_id, user_profile_id) "
                 "VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (id) DO NOTHING",
@@ -351,8 +331,7 @@ class BodhiStorage:
         summary: str = "",
         report_data: dict | None = None,
     ) -> None:
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "UPDATE sessions SET ended_at = %s, overall_score = %s, summary = %s, report_data = %s "
                 "WHERE id = %s",
@@ -367,16 +346,14 @@ class BodhiStorage:
 
     def get_session_info(self, session_id: str) -> dict | None:
         """Retrieve basic session information."""
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute("SELECT * FROM sessions WHERE id = %s", (session_id,))
             row = cur.fetchone()
         return dict(row) if row else None
 
     def get_session_report_data(self, session_id: str) -> dict | None:
         """Retrieve the stored report data for a session."""
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute("SELECT report_data FROM sessions WHERE id = %s", (session_id,))
             row = cur.fetchone()
         return row[0] if row and row[0] else None
@@ -387,13 +364,12 @@ class BodhiStorage:
         """Fetch past interview sessions for a given Clerk user ID."""
         if not clerk_user_id:
             return []
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 "SELECT id as session_id, target_company, target_role, overall_score, started_at, ended_at "
                 "FROM sessions "
                 "WHERE clerk_user_id = %s "
-                "ORDER BY started_at DESC",
+                "ORDER BY started_at DESC LIMIT 50",
                 (clerk_user_id,),
             )
             rows = cur.fetchall()
@@ -410,11 +386,10 @@ class BodhiStorage:
         """Bulk-insert messages. Each dict has 'role' and 'content'."""
         if not messages:
             return
-        self._ensure_conn()
         rows = [
             (session_id, m["role"], m["content"], phase) for m in messages
         ]
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             psycopg2.extras.execute_values(
                 cur,
                 "INSERT INTO transcripts (session_id, role, content, phase) VALUES %s",
@@ -433,8 +408,7 @@ class BodhiStorage:
         message: str,
     ) -> None:
         """Store a proctoring violation."""
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "INSERT INTO proctoring_violations (session_id, violation_type, severity, message) "
                 "VALUES (%s, %s, %s, %s)",
@@ -443,8 +417,7 @@ class BodhiStorage:
 
     def get_proctoring_violations(self, session_id: str) -> list[dict]:
         """Retrieve all proctoring violations for a session."""
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 "SELECT * FROM proctoring_violations WHERE session_id = %s ORDER BY timestamp",
                 (session_id,),
@@ -467,8 +440,7 @@ class BodhiStorage:
         flags: list[str] | None = None,
     ) -> None:
         """Store sentiment and behavioral analysis data."""
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO sentiment_data
@@ -482,8 +454,7 @@ class BodhiStorage:
 
     def get_sentiment_data(self, session_id: str) -> list[dict]:
         """Retrieve all sentiment data for a session."""
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 "SELECT * FROM sentiment_data WHERE session_id = %s ORDER BY timestamp",
                 (session_id,),
@@ -493,8 +464,7 @@ class BodhiStorage:
     # ── Entities ──────────────────────────────────────────────────────────────
 
     def get_entity(self, company_name: str) -> dict | None:
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 "SELECT * FROM entities WHERE LOWER(company_name) = LOWER(%s)",
                 (company_name,),
@@ -510,8 +480,7 @@ class BodhiStorage:
         tech_stack: str = "",
         contributed_by: str = "",
     ) -> None:
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "INSERT INTO entities (company_name, description, hiring_patterns, tech_stack, contributed_by, updated_at) "
                 "VALUES (%s, %s, %s, %s, %s, %s) "
@@ -544,8 +513,7 @@ class BodhiStorage:
         custom_metrics: list | None = None,
         contributed_by: str = "",
     ) -> None:
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "INSERT INTO company_profiles "
                 "(company_name, role, experience_level, description, hiring_patterns, tech_stack, custom_metrics, contributed_by, updated_at) "
@@ -577,12 +545,11 @@ class BodhiStorage:
         Returns number of rows inserted."""
         if not chunks_with_embeddings:
             return 0
-        self._ensure_conn()
         rows = [
             (company_name, role, text, idx, source_label, str(emb), contributed_by)
             for text, idx, emb in chunks_with_embeddings
         ]
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             psycopg2.extras.execute_values(
                 cur,
                 "INSERT INTO company_documents "
@@ -604,9 +571,8 @@ class BodhiStorage:
         Untrusted auto-extracted chunks (contributed_by = AUTO_CONTRIB_MARKER) are
         excluded so candidate-derived summaries can never be served back as company
         intel — closing the RAG poisoning loop even for rows already in the table."""
-        self._ensure_conn()
         emb_str = str(query_embedding)
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 "SELECT chunk_text, 1 - (embedding <=> %s::vector) AS similarity "
                 "FROM company_documents "
@@ -628,8 +594,7 @@ class BodhiStorage:
         """Cache lookup: questions already generated for this topic (+ optional tier).
         Ordered randomly so repeat candidates on the same topic don't hear an
         identical set every time."""
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             if tier:
                 cur.execute(
                     "SELECT question, tier FROM topic_questions "
@@ -650,9 +615,8 @@ class BodhiStorage:
         """Insert freshly-generated (question, tier) pairs for a topic. Returns rows inserted."""
         if not rows:
             return 0
-        self._ensure_conn()
         values = [(topic, question, tier) for question, tier in rows]
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             psycopg2.extras.execute_values(
                 cur,
                 "INSERT INTO topic_questions (topic, question, tier) VALUES %s",
@@ -668,25 +632,23 @@ class BodhiStorage:
         description: str = "",
         focus_areas: str = "",
         typical_topics: str = "",
+        contributed_by: str = "",
     ) -> dict:
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
-                "INSERT INTO role_profiles (role_name, description, focus_areas, typical_topics) "
-                "VALUES (%s, %s, %s, %s) RETURNING *",
-                (role_name, description, focus_areas, typical_topics),
+                "INSERT INTO role_profiles (role_name, description, focus_areas, typical_topics, contributed_by) "
+                "VALUES (%s, %s, %s, %s, %s) RETURNING *",
+                (role_name, description, focus_areas, typical_topics, contributed_by),
             )
             return dict(cur.fetchone())
 
     def list_roles(self) -> list[dict]:
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute("SELECT * FROM role_profiles ORDER BY role_name")
             return [dict(row) for row in cur.fetchall()]
 
     def get_role(self, role_name: str) -> dict | None:
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 "SELECT * FROM role_profiles WHERE LOWER(role_name) = LOWER(%s)",
                 (role_name,),
@@ -699,10 +661,9 @@ class BodhiStorage:
         updates = {k: v for k, v in fields.items() if k in allowed and v is not None}
         if not updates:
             return self.get_role(role_name)
-        self._ensure_conn()
         set_clause = ", ".join(f"{k} = %s" for k in updates)
         values = list(updates.values()) + [role_name]
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 f"UPDATE role_profiles SET {set_clause}, updated_at = NOW() "
                 "WHERE LOWER(role_name) = LOWER(%s) RETURNING *",
@@ -712,8 +673,7 @@ class BodhiStorage:
             return dict(row) if row else None
 
     def delete_role(self, role_name: str) -> bool:
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "DELETE FROM role_profiles WHERE LOWER(role_name) = LOWER(%s)",
                 (role_name,),
@@ -723,14 +683,12 @@ class BodhiStorage:
     # ── Company profiles — list / get / delete ────────────────────────────────
 
     def list_company_profiles(self) -> list[dict]:
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute("SELECT * FROM company_profiles ORDER BY company_name, role")
             return [dict(row) for row in cur.fetchall()]
 
     def get_company_profiles(self, company_name: str) -> list[dict]:
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 "SELECT * FROM company_profiles WHERE LOWER(company_name) = LOWER(%s) ORDER BY role",
                 (company_name,),
@@ -738,8 +696,7 @@ class BodhiStorage:
             return [dict(row) for row in cur.fetchall()]
 
     def delete_company_profile(self, company_name: str, role: str, experience_level: str) -> bool:
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "DELETE FROM company_profiles "
                 "WHERE LOWER(company_name) = LOWER(%s) AND LOWER(role) = LOWER(%s) AND experience_level = %s",
@@ -751,8 +708,7 @@ class BodhiStorage:
         """Update explicit experience level on a user profile."""
         if not clerk_user_id:
             return False
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "UPDATE user_profiles SET experience_level = %s WHERE clerk_user_id = %s",
                 (new_level, clerk_user_id),
@@ -762,8 +718,7 @@ class BodhiStorage:
     def get_user_experience_level(self, clerk_user_id: str) -> str | None:
         if not clerk_user_id:
             return None
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute("SELECT experience_level FROM user_profiles WHERE clerk_user_id = %s", (clerk_user_id,))
             row = cur.fetchone()
             return row[0] if row else None
@@ -779,8 +734,7 @@ class BodhiStorage:
         filename: str | None = None,
     ) -> str:
         """Store a parsed resume profile. Returns the generated user_id (UUID string)."""
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             if clerk_user_id:
                 cur.execute(
                     "SELECT user_id::text FROM user_profiles WHERE clerk_user_id = %s",
@@ -832,8 +786,7 @@ class BodhiStorage:
         """Fetch a user_id by Clerk user_id. Returns None if not found."""
         if not clerk_user_id:
             return None
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "SELECT user_id::text FROM user_profiles WHERE clerk_user_id = %s",
                 (clerk_user_id,),
@@ -845,8 +798,7 @@ class BodhiStorage:
         """Ensure a user_profile row exists for the Clerk user. Returns user_id."""
         if not clerk_user_id:
             raise ValueError("clerk_user_id is required")
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "SELECT user_id::text FROM user_profiles WHERE clerk_user_id = %s",
                 (clerk_user_id,),
@@ -866,8 +818,7 @@ class BodhiStorage:
         """Return (user_id, has_resume) for the Clerk user, or None if missing."""
         if not clerk_user_id:
             return None
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "SELECT user_id::text, "
                 "(resume_raw_text IS NOT NULL AND resume_raw_text <> '') AS has_resume "
@@ -883,8 +834,7 @@ class BodhiStorage:
         """Fetch the binary resume file content and filename for a user."""
         if not clerk_user_id:
             return None, None
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "SELECT resume_file_content, resume_file_name FROM user_profiles WHERE clerk_user_id = %s",
                 (clerk_user_id,),
@@ -904,8 +854,7 @@ class BodhiStorage:
             _uuid.UUID(user_id)
         except (ValueError, AttributeError):
             return None
-        self._ensure_conn()
-        with self.conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
                 "SELECT user_id::text, clerk_user_id, resume_raw_text, professional_summary, "
                 "resume_file_name, full_name, created_at, updated_at FROM user_profiles WHERE user_id = %s::uuid",
@@ -923,8 +872,7 @@ class BodhiStorage:
         """Update the full_name for a user profile. Returns True if successful."""
         if not clerk_user_id or not full_name:
             return False
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "UPDATE user_profiles SET full_name = %s, updated_at = NOW() "
                 "WHERE clerk_user_id = %s",
@@ -936,8 +884,7 @@ class BodhiStorage:
         """Get the full_name for a user profile."""
         if not clerk_user_id:
             return None
-        self._ensure_conn()
-        with self.conn.cursor() as cur:
+        with self._cursor() as cur:
             cur.execute(
                 "SELECT full_name FROM user_profiles WHERE clerk_user_id = %s",
                 (clerk_user_id,),

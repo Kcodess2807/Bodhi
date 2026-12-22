@@ -12,6 +12,5 @@ node_modules/
 # docs/
 # *.md
 *.pt
-src
 # vendored orb prototype (Orb ported into client/components/interview)
 new_client_implemntation/

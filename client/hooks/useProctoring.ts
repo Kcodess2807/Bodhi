@@ -1,7 +1,15 @@
-import { useCallback, useRef, useState, RefObject } from "react"
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react"
 import { useAuth } from "@clerk/nextjs"
+import type {
+  Category,
+  FaceLandmarker,
+  NormalizedLandmark,
+  ObjectDetector,
+  PoseLandmarker,
+} from "@mediapipe/tasks-vision"
+import { socketUrl } from "@/lib/api"
 
-interface Violation {
+export interface Violation {
   violation_type: string
   severity: string
   message: string
@@ -39,6 +47,7 @@ const OBJECT_SCORE_THRESHOLD = 0.45
 const PHONE_CLASSES = new Set(["cell phone"])
 const UNAUTHORIZED_CLASSES = new Set(["book", "laptop", "tv", "remote", "keyboard"])
 
+const ATTENTION_WINDOW = 60 // checks, about a minute
 const BEHAVIORAL_SAMPLE_MS = 4000  // how often we send an emotion/posture/gaze sample
 
 const WASM_BASE =
@@ -51,7 +60,7 @@ const POSE_MODEL_URL =
   "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task"
 
 // Map the 52 face blendshapes to a coarse emotion label.
-function blendshapesToEmotion(categories: any[]): string {
+function blendshapesToEmotion(categories: Category[]): string {
   if (!categories || categories.length === 0) return "neutral"
   const m: Record<string, number> = {}
   for (const c of categories) m[c.categoryName] = c.score
@@ -68,7 +77,7 @@ function blendshapesToEmotion(categories: any[]): string {
 }
 
 // Posture from pose landmarks (nose vs shoulders).
-function classifyPosture(lm: any[]): string {
+function classifyPosture(lm: NormalizedLandmark[]): string {
   const nose = lm?.[0], lsh = lm?.[11], rsh = lm?.[12]
   if (!nose || !lsh || !rsh) return "good"
   const shMidX = (lsh.x + rsh.x) / 2
@@ -80,7 +89,7 @@ function classifyPosture(lm: any[]): string {
 }
 
 // Nose position between the cheek edges, ~0.5 = facing forward.
-function headYawRatio(lm: any[]): number | null {
+function headYawRatio(lm: NormalizedLandmark[]): number | null {
   const left = lm[234], right = lm[454], nose = lm[1]
   if (!left || !right || !nose) return null
   const span = right.x - left.x
@@ -89,7 +98,7 @@ function headYawRatio(lm: any[]): number | null {
 }
 
 // Nose position between forehead and chin, ~0.5 = level.
-function headPitchRatio(lm: any[]): number | null {
+function headPitchRatio(lm: NormalizedLandmark[]): number | null {
   const top = lm[10], bottom = lm[152], nose = lm[1]
   if (!top || !bottom || !nose) return null
   const span = bottom.y - top.y
@@ -99,7 +108,7 @@ function headPitchRatio(lm: any[]): number | null {
 
 /** Horizontal iris position within an eye (~0.5 = looking straight ahead).
  *  outer/inner = eye-corner landmarks, iris = iris-center landmark. */
-function irisRatio(lm: any[], outerIdx: number, innerIdx: number, irisIdx: number): number | null {
+function irisRatio(lm: NormalizedLandmark[], outerIdx: number, innerIdx: number, irisIdx: number): number | null {
   const outer = lm[outerIdx], inner = lm[innerIdx], iris = lm[irisIdx]
   if (!outer || !inner || !iris) return null
   const span = inner.x - outer.x
@@ -118,16 +127,20 @@ export function useProctoring(
   const [violations, setViolations] = useState<Violation[]>([])
   const [cameraError, setCameraError] = useState("")
   const [cameraAvailable, setCameraAvailable] = useState(false)
+  // Share of recent checks with the candidate facing the screen; null until measured.
+  const [attention, setAttention] = useState<number | null>(null)
+  const facingRef = useRef<boolean[]>([])
 
   const cameraStreamRef = useRef<MediaStream | null>(null)
   const proctoringWsRef = useRef<WebSocket | null>(null)
   const detectIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   // MediaPipe models (loaded lazily on connect).
-  const faceRef = useRef<any>(null)
-  const objectRef = useRef<any>(null)
-  const poseRef = useRef<any>(null)
+  const faceRef = useRef<FaceLandmarker | null>(null)
+  const objectRef = useRef<ObjectDetector | null>(null)
+  const poseRef = useRef<PoseLandmarker | null>(null)
   const lastTsRef = useRef(0)
+  const endedRef = useRef(false) // the interview ended while models were loading
 
   // Latest facial emotion / gaze, sent as behavioral samples on a timer.
   const latestEmotionRef = useRef("neutral")
@@ -143,9 +156,12 @@ export function useProctoring(
 
   // Keep latest alert callback without forcing a reconnect.
   const onAlertRef = useRef<(() => void) | undefined>(onProctorAlert)
-  onAlertRef.current = onProctorAlert
+  useEffect(() => {
+    onAlertRef.current = onProctorAlert
+  }, [onProctorAlert])
 
   const initCamera = useCallback(async (): Promise<boolean> => {
+    endedRef.current = false
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: 640, height: 480, facingMode: "user" },
@@ -158,7 +174,7 @@ export function useProctoring(
       setCameraAvailable(true)
       return true
     } catch (err) {
-      setCameraError("Camera not available — proctoring disabled. Voice-only mode active.")
+      setCameraError("Camera is off. The interview continues with voice only.")
       setCameraAvailable(false)
       console.warn("Camera init failed:", err)
       return false
@@ -271,9 +287,9 @@ export function useProctoring(
     // Face: presence, head pose, iris gaze, emotion.
     const face = faceRef.current
     if (face) {
-      let fr: any
-      try { fr = face.detectForVideo(video, ts) } catch { fr = null }
-      const faces: any[] = fr?.faceLandmarks ?? []
+      let fr = null
+      try { fr = face.detectForVideo(video, ts) } catch {}
+      const faces = fr?.faceLandmarks ?? []
 
       anyViolation = sustain("no_face", faces.length === 0, "medium",
         "No face detected — candidate may have left the frame.") || anyViolation
@@ -305,12 +321,18 @@ export function useProctoring(
       }
     }
 
+    if (face) {
+      facingRef.current = [...facingRef.current, latestGazeRef.current === "center"].slice(-ATTENTION_WINDOW)
+      const facing = facingRef.current.filter(Boolean).length
+      setAttention(Math.round((facing / facingRef.current.length) * 100))
+    }
+
     // Objects: phone, unauthorized materials, multiple people.
     const objd = objectRef.current
     if (objd) {
-      let or: any
-      try { or = objd.detectForVideo(video, ts) } catch { or = null }
-      const dets: any[] = or?.detections ?? []
+      let or = null
+      try { or = objd.detectForVideo(video, ts) } catch {}
+      const dets = or?.detections ?? []
 
       let personCount = 0
       let phone = false
@@ -339,9 +361,9 @@ export function useProctoring(
       let posture = "good"
       const pose = poseRef.current
       if (pose) {
-        let pr: any
-        try { pr = pose.detectForVideo(video, ts + 1) } catch { pr = null }
-        const plm: any[] = pr?.landmarks?.[0] ?? []
+        let pr = null
+        try { pr = pose.detectForVideo(video, ts + 1) } catch {}
+        const plm = pr?.landmarks?.[0] ?? []
         if (plm.length) posture = classifyPosture(plm)
       }
       const ws = proctoringWsRef.current
@@ -399,9 +421,9 @@ export function useProctoring(
   }, [recordViolation])
 
   const connectWebSocket = useCallback(
-    async (sessionId: string, _referenceImageB64: string) => {
+    async (sessionId: string, withCamera: boolean) => {
       // Load the MediaPipe models. Face is required; object + pose are best-effort.
-      if (!faceRef.current) {
+      if (withCamera && !faceRef.current) {
         try {
           const vision = await import("@mediapipe/tasks-vision")
           const fileset = await vision.FilesetResolver.forVisionTasks(WASM_BASE)
@@ -436,17 +458,14 @@ export function useProctoring(
           }
         } catch (err) {
           console.warn("MediaPipe load failed:", err)
-          setCameraError("Proctoring engine failed to load — continuing voice-only.")
-          return
+          // Tab and focus tracking below still works without the camera models.
+          setCameraError("Camera checks could not load. The interview continues without them.")
         }
       }
 
       // Logging WebSocket. The backend persists violations/samples for the report.
-      const apiBase =
-        process.env.NEXT_PUBLIC_API_URL ?? "https://karush2807-bodhi-backend.hf.space"
-      const wsBase = apiBase.replace(/^http/, "ws")
-      const token = await getToken()
-      const url = `${wsBase}/api/proctoring/ws/${sessionId}${token ? `?token=${encodeURIComponent(token)}` : ""}`
+      const url = socketUrl(`/api/proctoring/ws/${sessionId}`, await getToken())
+      if (endedRef.current) return
       const ws = new WebSocket(url)
       proctoringWsRef.current = ws
 
@@ -458,7 +477,6 @@ export function useProctoring(
           else if (msg.type === "session_flagged") setSessionFlagged(true)
         } catch {}
       }
-
       ws.onerror = () => console.warn("Proctoring log WS error")
       ws.onclose = () => setProctoringActive(false)
 
@@ -467,12 +485,12 @@ export function useProctoring(
       detectIntervalRef.current = setInterval(detectOnce, DETECT_INTERVAL_MS)
       eventCleanupRef.current?.()
       eventCleanupRef.current = attachBrowserEvents()
-      setProctoringActive(true)
     },
     [getToken, detectOnce, attachBrowserEvents]
   )
 
   const endSession = useCallback(() => {
+    endedRef.current = true
     if (detectIntervalRef.current) {
       clearInterval(detectIntervalRef.current)
       detectIntervalRef.current = null
@@ -497,10 +515,6 @@ export function useProctoring(
     }
   }, [videoRef])
 
-  // Stubs for face-verification compatibility.
-  const handleFaceViolation = useCallback(() => {}, [])
-  const handleFaceFlag = useCallback(() => {}, [])
-
   return {
     proctoringActive,
     sessionFlagged,
@@ -512,7 +526,6 @@ export function useProctoring(
     connectWebSocket,
     endSession,
     reattachStream,
-    handleFaceViolation,
-    handleFaceFlag,
+    attention,
   }
 }

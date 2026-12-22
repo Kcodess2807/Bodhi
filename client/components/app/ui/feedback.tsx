@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 
 export function Spinner({ className }: { className?: string }) {
   return (
-    <div className={cn("flex items-center justify-center py-16", className)}>
+    <div role="status" aria-label="Loading" className={cn("flex items-center justify-center py-16", className)}>
       <div className="h-6 w-6 animate-spin rounded-full border-2 border-neutral-200 border-t-neutral-600" />
     </div>
   );
@@ -21,6 +21,7 @@ export function Alert({
   const Icon = success ? CheckIcon : AlertIcon;
   return (
     <div
+      role={success ? "status" : "alert"}
       className={cn(
         "flex items-start gap-2.5 rounded-lg border px-4 py-3 text-sm",
         success

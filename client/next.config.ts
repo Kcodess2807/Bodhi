@@ -1,11 +1,17 @@
 import type { NextConfig } from "next";
 
+// Only for requests made to this site's own /api. The browser talks to the
+// backend directly, sockets included, at NEXT_PUBLIC_API_URL.
 const BACKEND_URL =
-  process.env.BACKEND_URL ?? "https://karush2807-bodhi-backend.hf.space";
+  process.env.BACKEND_URL || process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
 const nextConfig: NextConfig = {
-  experimental: {
-    optimizePackageImports: ["hugeicons-react"],
+  // Without this the dev server compiles all of its several thousand icons.
+  modularizeImports: {
+    "hugeicons-react": {
+      transform: "hugeicons-react/icons/{{member}}",
+      skipDefaultConversion: true,
+    },
   },
   async rewrites() {
     return [

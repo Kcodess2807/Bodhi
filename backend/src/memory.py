@@ -7,7 +7,6 @@ everything to NeonDB at session end.
 
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 
@@ -82,20 +81,10 @@ def compact_phase(
     prompt = _COMPACT_PROMPT.format(phase=phase, transcript=transcript[-6000:])
 
     try:
-        from src.services.llm import _extract_text
+        from src.services.llm import _extract_text, invoke_live, parse_json_object
 
-        response = llm.invoke([HumanMessage(content=prompt)])
-        raw = _extract_text(response.content).strip()
-
-        # Strip markdown fences
-        if raw.startswith("```json"):
-            raw = raw[7:]
-        if raw.startswith("```"):
-            raw = raw[3:]
-        if raw.endswith("```"):
-            raw = raw[:-3]
-
-        data = json.loads(raw.strip())
+        response = invoke_live(llm, [HumanMessage(content=prompt)])
+        data = parse_json_object(_extract_text(response.content))
         data["phase"] = phase
         log.info("[MEMORY] Compacted phase '%s': %d claims, %d hooks",
                  phase, len(data.get("key_claims", [])), len(data.get("follow_up_hooks", [])))

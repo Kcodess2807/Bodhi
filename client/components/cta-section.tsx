@@ -55,6 +55,7 @@ export default function CTASection() {
             {isSignedIn ? (
               <Link
                 href="/interview"
+                prefetch={false}
                 className="h-[46px] px-8 flex items-center bg-[#0a0a0a] text-white text-[12px] uppercase tracking-[0.05em] font-semibold rounded-md transition-all duration-300 hover:bg-[#1a1a1a] hover:shadow-[0_4px_12px_rgba(0,0,0,0.15)] active:scale-[0.98]"
                 style={{ fontFamily: "'Inter', sans-serif", borderRadius: "8px" }}
               >

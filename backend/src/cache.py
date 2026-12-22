@@ -3,8 +3,38 @@
 import json
 import logging
 import os
+import threading
+import time
 
 import redis
+
+log = logging.getLogger("bodhi.cache")
+
+
+class _LocalStore:
+    """The four Redis commands BodhiCache uses, over a dict with TTLs."""
+
+    def __init__(self):
+        self._data: dict[str, tuple[float, str]] = {}
+        self._lock = threading.Lock()
+
+    def ping(self) -> bool:
+        return True
+
+    def get(self, key: str) -> str | None:
+        with self._lock:
+            expires, value = self._data.get(key, (0.0, None))
+            return value if expires > time.monotonic() else None
+
+    def setex(self, key: str, ttl: int, value: str) -> None:
+        now = time.monotonic()
+        with self._lock:
+            self._data = {k: v for k, v in self._data.items() if v[0] > now}
+            self._data[key] = (now + ttl, value)
+
+    def delete(self, key: str) -> None:
+        with self._lock:
+            self._data.pop(key, None)
 
 
 def _default_redis_url() -> str:
@@ -19,42 +49,39 @@ class BodhiCache:
         session:{session_id} — live session scores/phase (TTL 2h)
     """
 
-    def __init__(self, redis_url: str | None = None):
-        url = redis_url or _default_redis_url()
+    def __init__(self, redis_url: str | None = None, client=None):
+        if client is not None:
+            self.r = client
+            return
+        self.r = redis.from_url(
+            redis_url or _default_redis_url(),
+            decode_responses=True,
+            socket_connect_timeout=5,
+            socket_timeout=10,
+            retry_on_error=[redis.exceptions.ConnectionError, redis.exceptions.TimeoutError],
+            health_check_interval=30,
+            max_connections=50,
+        )
+        self.r.ping()  # fail now rather than on first use
+
+    @classmethod
+    def connect_or_local(cls, redis_url: str | None = None) -> "BodhiCache":
+        """Connect to Redis, or fall back to an in-process store.
+
+        The fallback is correct for one worker only: sessions prepared here are
+        invisible to other processes and lost on restart.
+        """
         try:
-            self.r = redis.from_url(
-                url, 
-                decode_responses=True,
-                socket_connect_timeout=10,  # 10 second connection timeout
-                socket_timeout=10,  # 10 second operation timeout
-                retry_on_timeout=True,
-                retry_on_error=[redis.exceptions.ConnectionError, redis.exceptions.TimeoutError],
-                health_check_interval=30,  # Check connection health every 30s
-                max_connections=50,  # Connection pool size
-            )
-            logging.getLogger("bodhi.cache").info(f"Redis client initialized with URL: {url}")
-            # Force an immediate connection test
-            self.r.ping()
-            logging.getLogger("bodhi.cache").info(f"✓ Redis connection verified successfully")
-        except redis.ConnectionError as e:
-            logging.getLogger("bodhi.cache").error(f"✗ Redis connection failed: {e}")
-            logging.getLogger("bodhi.cache").error(f"  URL: {url}")
-            logging.getLogger("bodhi.cache").error(f"  Ensure Redis server is running and accessible")
-            raise
-        except Exception as e:
-            logging.getLogger("bodhi.cache").error(f"✗ Failed to initialize Redis client: {type(e).__name__}: {e}")
-            raise
+            return cls(redis_url)
+        except (redis.RedisError, ValueError) as e:
+            # Never log the URL: managed Redis URLs carry the password.
+            log.warning("Redis unavailable (%s); using in-process cache", type(e).__name__)
+            return cls(client=_LocalStore())
 
     def ping(self) -> bool:
         try:
-            result = self.r.ping()
-            logging.getLogger("bodhi.cache").info(f"Redis ping successful: {result}")
-            return result
-        except redis.ConnectionError as e:
-            logging.getLogger("bodhi.cache").error(f"Redis connection error during ping: {e}")
-            return False
-        except Exception as e:
-            logging.getLogger("bodhi.cache").error(f"Unexpected error during Redis ping: {type(e).__name__}: {e}")
+            return bool(self.r.ping())
+        except redis.RedisError:
             return False
 
     # ── Entity cache ──────────────────────────────────────────────
@@ -81,22 +108,11 @@ class BodhiCache:
         return json.loads(raw)
 
     def save_initial_state(self, session_id: str, state: dict, ttl: int = 3600) -> None:
-        key = f"initial:{session_id}"
-        try:
-            payload = json.dumps(state)
-            self.r.setex(key, ttl, payload)
-            logging.getLogger("bodhi.cache").info(f"Saved initial state | key={key} | size={len(payload)} bytes")
-        except Exception as e:
-            logging.getLogger("bodhi.cache").error(f"Failed to save initial state | key={key} | error={e}")
+        self.r.setex(f"initial:{session_id}", ttl, json.dumps(state))
 
     def get_initial_state(self, session_id: str) -> dict | None:
-        key = f"initial:{session_id}"
-        raw = self.r.get(key)
-        if raw is None:
-            logging.getLogger("bodhi.cache").warning(f"Initial state NOT found | key={key}")
-            return None
-        logging.getLogger("bodhi.cache").info(f"Retrieved initial state | key={key} | size={len(raw)} bytes")
-        return json.loads(raw)
+        raw = self.r.get(f"initial:{session_id}")
+        return json.loads(raw) if raw else None
 
     def delete_session(self, session_id: str) -> None:
         self.r.delete(f"session:{session_id}")

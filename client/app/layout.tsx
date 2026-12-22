@@ -4,7 +4,6 @@ import { Montserrat, Instrument_Serif } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
 import ClerkUserSync from "@/components/ClerkUserSync";
 import "./globals.css";
-import { SmoothScroll } from "@/components/smooth-scroll";
 
 // Kept the CSS variable named "--font-inter" (dozens of call sites reference
 // it) even though it now loads Montserrat — repointing what the token
@@ -41,10 +40,8 @@ export default function RootLayout({
     >
       <body className="font-sans antialiased">
         <ClerkProvider>
-          <SmoothScroll>
           <ClerkUserSync />
           {children}
-          </SmoothScroll>
         </ClerkProvider>
       </body>
     </html>

@@ -6,6 +6,7 @@ post-interview contribution via pgvector on NeonDB.
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import TYPE_CHECKING
 
@@ -13,6 +14,8 @@ from src.embeddings import get_embedding, get_embeddings
 
 if TYPE_CHECKING:
     from src.storage import BodhiStorage
+
+log = logging.getLogger("bodhi.rag")
 
 
 def chunk_text(
@@ -146,8 +149,7 @@ def extract_profile_data(
     if not text or len(text) < 50:
         return {"description": "", "tech_stack": "", "hiring_patterns": ""}
 
-    import json
-    from src.services.llm import create_llm, _extract_text
+    from src.services.llm import create_llm, _extract_text, parse_json_object
     from langchain_core.messages import HumanMessage
 
     company_clause = f"at {company}" if company and company.lower() != "general" else "(general)"
@@ -158,24 +160,15 @@ def extract_profile_data(
     response = llm.invoke([HumanMessage(content=prompt)])
     raw = _extract_text(response.content).strip()
 
-    # Clean up standard markdown json formatting if present
-    if raw.startswith("```json"):
-        raw = raw[7:]
-    if raw.startswith("```"):
-        raw = raw[3:]
-    if raw.endswith("```"):
-        raw = raw[:-3]
-    raw = raw.strip()
-
     try:
-        data = json.loads(raw)
+        data = parse_json_object(raw)
         return {
             "description": data.get("description", ""),
             "tech_stack": data.get("tech_stack", ""),
             "hiring_patterns": data.get("hiring_patterns", ""),
         }
     except Exception as e:
-        print(f"Failed to parse profile JSON: {e}\nRaw output: {raw}")
+        log.warning("Failed to parse profile JSON: %s", e)
         return {"description": "", "tech_stack": "", "hiring_patterns": ""}
 
 
@@ -222,12 +215,12 @@ def extract_jd_topics(jd_text: str) -> list[str]:
 
     import json
     import re
-    from src.services.llm import create_llm, _extract_text
+    from src.services.llm import create_llm, _extract_text, invoke_live
     from langchain_core.messages import HumanMessage
 
     llm = create_llm(api_key=os.getenv("GOOGLE_API_KEY", ""))
     prompt = _TOPIC_EXTRACTION_PROMPT.format(jd_text=jd_text[:4000])
-    response = llm.invoke([HumanMessage(content=prompt)])
+    response = invoke_live(llm, [HumanMessage(content=prompt)])
     raw = _extract_text(response.content).strip()
 
     match = re.search(r'\[.*\]', raw, re.DOTALL)
@@ -239,7 +232,7 @@ def extract_jd_topics(jd_text: str) -> list[str]:
         return []
     if not isinstance(topics, list):
         return []
-    return [_normalize_topic(t) for t in topics if isinstance(t, str) and t.strip()][:8]
+    return [_normalize_topic(t) for t in topics if isinstance(t, str) and 0 < len(t.strip()) <= 60][:8]
 
 
 _TOPIC_QUESTIONS_PROMPT = """\
@@ -264,22 +257,15 @@ No markdown, no commentary.
 
 def _generate_topic_questions(topic: str) -> dict[str, list[str]]:
     """One-time LLM generation of a tiered question set for a topic (cache miss path)."""
-    import json
-    import re
-    from src.services.llm import create_llm, _extract_text
+    from src.services.llm import create_llm, _extract_text, invoke_live, parse_json_object
     from langchain_core.messages import HumanMessage
 
     llm = create_llm(api_key=os.getenv("GOOGLE_API_KEY", ""))
     prompt = _TOPIC_QUESTIONS_PROMPT.format(topic=topic)
-    response = llm.invoke([HumanMessage(content=prompt)])
-    raw = _extract_text(response.content).strip()
-
-    match = re.search(r'\{.*\}', raw, re.DOTALL)
-    if match:
-        raw = match.group(0)
+    response = invoke_live(llm, [HumanMessage(content=prompt)])
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
+        data = parse_json_object(_extract_text(response.content))
+    except ValueError:
         return {"conceptual": [], "practical": [], "expert": []}
 
     return {
@@ -409,7 +395,7 @@ def extract_and_contribute(
 
     llm = create_llm(api_key=os.getenv("GOOGLE_API_KEY", ""))
     prompt = _EXTRACT_PROMPT.format(
-        company=company, role=role, transcript=transcript[:8000],
+        company=company, role=role, transcript=transcript[:40000],
     )
     response = llm.invoke([HumanMessage(content=prompt)])
     extracted = _extract_text(response.content).strip()

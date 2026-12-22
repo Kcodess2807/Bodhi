@@ -64,6 +64,7 @@ export default function Hero() {
               >
                 <Link
                   href="/interview"
+                  prefetch={false}
                   className="h-[48px] px-8 flex items-center justify-center gap-2 bg-bodhi-clay text-white text-[14px] font-medium tracking-[-0.01em] rounded-full shadow-[0_8px_24px_rgba(217,119,87,0.35)] transition-all duration-300 hover:bg-bodhi-clay-dark hover:shadow-[0_10px_28px_rgba(217,119,87,0.45)] active:scale-95"
                   style={{ fontFamily: "var(--font-inter)" }}
                 >

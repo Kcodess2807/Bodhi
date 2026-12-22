@@ -1,7 +1,6 @@
 import {
   forwardRef,
   type InputHTMLAttributes,
-  type LabelHTMLAttributes,
   type ReactNode,
   type SelectHTMLAttributes,
   type TextareaHTMLAttributes,
@@ -11,25 +10,8 @@ import { cn } from "@/lib/utils";
 const CONTROL =
   "w-full rounded-lg border border-bodhi-line bg-bodhi-surface px-3.5 py-3 text-sm text-[#1a1a1a] placeholder:text-neutral-400 shadow-[inset_0_1px_2px_rgba(55,50,47,0.03)] transition-all focus:outline-none focus:border-bodhi-clay/50 focus:ring-4 focus:ring-bodhi-clay/[0.08] disabled:opacity-50 disabled:cursor-not-allowed";
 
-export function Label({
-  children,
-  required,
-  className,
-  ...props
-}: LabelHTMLAttributes<HTMLLabelElement> & { required?: boolean }) {
-  return (
-    <label
-      className={cn(
-        "block text-[11px] font-semibold uppercase tracking-[0.06em] text-neutral-500",
-        className,
-      )}
-      {...props}
-    >
-      {children}
-      {required && <span className="text-bodhi-clay"> *</span>}
-    </label>
-  );
-}
+export const LABEL =
+  "block text-[11px] font-semibold uppercase tracking-[0.06em] text-neutral-500";
 
 export const Input = forwardRef<HTMLInputElement, InputHTMLAttributes<HTMLInputElement>>(
   ({ className, ...props }, ref) => (
@@ -75,22 +57,21 @@ export function Field({
   label,
   required,
   hint,
-  htmlFor,
   children,
 }: {
   label: string;
   required?: boolean;
   hint?: string;
-  htmlFor?: string;
   children: ReactNode;
 }) {
   return (
-    <div className="space-y-2">
-      <Label htmlFor={htmlFor} required={required}>
+    <label className="block space-y-2">
+      <span className={LABEL}>
         {label}
-      </Label>
+        {required && <span aria-hidden className="text-bodhi-clay"> *</span>}
+      </span>
       {children}
-      {hint && <p className="text-xs text-neutral-400">{hint}</p>}
-    </div>
+      {hint && <span className="block text-xs text-neutral-500">{hint}</span>}
+    </label>
   );
 }

@@ -3,10 +3,9 @@
 # For local CLI voice loop: install requirements.txt instead
 
 # LLM + orchestration
-sarvamai>=0.1.0
+sarvamai>=0.1.52
 langchain>=0.3.0
 langchain-google-genai>=2.0.0
-# Chat LLM temporarily routed through OpenRouter (OpenAI-compatible) — see services/llm.py
 langchain-openai>=0.2.0
 langgraph>=0.2.0
 # Durable interview state (PostgresSaver). Falls back to in-memory if absent.
@@ -16,6 +15,7 @@ python-dotenv>=1.0.0
 
 # Live voice pipeline: Deepgram streaming STT + Sarvam linear16 TTS WebSockets
 websockets>=12.0
+httpx>=0.27.0
 
 # Audio processing (needed by STT service for audio chunking)
 soundfile>=0.12.1

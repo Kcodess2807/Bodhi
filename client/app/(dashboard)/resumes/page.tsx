@@ -88,6 +88,7 @@ export default function ResumesPage() {
               <input
                 type="file"
                 name="file"
+                aria-label="Resume file"
                 accept=".pdf,.docx"
                 disabled={uploading}
                 className="w-full cursor-pointer rounded-lg border border-bodhi-line bg-bodhi-surface px-3.5 py-2.5 text-sm text-neutral-600 transition-colors file:mr-3 file:rounded-md file:border-0 file:bg-[#1a1a1a] file:px-3 file:py-1.5 file:text-xs file:font-medium file:text-white hover:file:bg-black focus:border-neutral-400 focus:outline-none focus:ring-2 focus:ring-black/[0.06] disabled:opacity-50"
@@ -99,7 +100,7 @@ export default function ResumesPage() {
 
             {userId && (
               <Link
-                href={`/interview?mode=option_a&user_id=${userId}`}
+                href="/interview?mode=option_a"
                 className="mt-4 flex items-center justify-center gap-2 rounded-lg border border-bodhi-line bg-bodhi-surface px-4 py-2.5 text-sm font-medium text-[#1a1a1a] transition-colors hover:bg-black/[0.03]"
               >
                 Start resume-based interview
@@ -206,35 +207,6 @@ function ResumeProfileView({ profile }: { profile: CandidateProfile }) {
                   {edu.institution}
                   {edu.year ? ` · ${edu.year}` : ""}
                 </p>
-              </div>
-            ))}
-          </div>
-        </Section>
-      )}
-
-      {profile.projects && profile.projects.length > 0 && (
-        <Section title="Projects">
-          <div className="space-y-3">
-            {profile.projects.map((project, i) => (
-              <div
-                key={i}
-                className="rounded-lg border border-bodhi-line bg-bodhi-bg/60 p-4"
-              >
-                <p className="text-sm font-semibold text-[#1a1a1a]">
-                  {project.name}
-                </p>
-                {project.description && (
-                  <p className="mt-1.5 text-[13px] leading-relaxed text-neutral-600">
-                    {project.description}
-                  </p>
-                )}
-                {project.technologies && project.technologies.length > 0 && (
-                  <div className="mt-2 flex flex-wrap gap-1.5">
-                    {project.technologies.map((tech, j) => (
-                      <Chip key={j}>{tech}</Chip>
-                    ))}
-                  </div>
-                )}
               </div>
             ))}
           </div>

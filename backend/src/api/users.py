@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import urllib.parse
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from src.api.auth import require_auth
 from src.api.deps import get_storage
@@ -25,7 +27,7 @@ class UserStatusResponse(BaseModel):
 
 
 @router.post("/me", response_model=UserSyncResponse)
-async def upsert_current_user(
+def upsert_current_user(
     clerk_user_id: str = Depends(require_auth),
     storage: BodhiStorage = Depends(get_storage),
 ):
@@ -34,7 +36,7 @@ async def upsert_current_user(
 
 
 @router.get("/me", response_model=UserSyncResponse)
-async def get_current_user(
+def get_current_user(
     clerk_user_id: str = Depends(require_auth),
     storage: BodhiStorage = Depends(get_storage),
 ):
@@ -45,7 +47,7 @@ async def get_current_user(
 
 
 @router.get("/me/status", response_model=UserStatusResponse)
-async def get_current_user_status(
+def get_current_user_status(
     clerk_user_id: str = Depends(require_auth),
     storage: BodhiStorage = Depends(get_storage),
 ):
@@ -85,13 +87,13 @@ class UserProfileResponse(BaseModel):
     experience_level: str | None = None
 
 class UpdateNameRequest(BaseModel):
-    full_name: str
+    full_name: str = Field(min_length=1, max_length=120)
 
 class UpdateExperienceRequest(BaseModel):
-    experience_level: str
+    experience_level: str = Field(min_length=1, max_length=40)
 
 @router.get("/me/resume/download")
-async def download_resume(
+def download_resume(
     clerk_user_id: str = Depends(require_auth),
     storage: BodhiStorage = Depends(get_storage),
 ):
@@ -99,11 +101,11 @@ async def download_resume(
     if not content:
         raise HTTPException(status_code=404, detail="No resume available to download.")
     return Response(content, media_type="application/octet-stream", headers={
-        "Content-Disposition": f'attachment; filename="{filename or "resume.pdf"}"'
+        "Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(filename or "resume.pdf", safe="")
     })
 
 @router.get("/me/profile", response_model=UserProfileResponse)
-async def get_full_user_profile(
+def get_full_user_profile(
     clerk_user_id: str = Depends(require_auth),
     storage: BodhiStorage = Depends(get_storage),
 ):
@@ -126,6 +128,10 @@ async def get_full_user_profile(
 
     # Get interview history
     history = storage.get_user_interview_history(clerk_user_id)
+    for item in history:
+        # Older rows hold a 1-5 average; percentages start at 20, so they can't clash.
+        if item["overall_score"] is not None and item["overall_score"] <= 5:
+            item["overall_score"] *= 20
     
     # Get full name + experience
     full_name = storage.get_user_full_name(clerk_user_id)
@@ -143,7 +149,7 @@ async def get_full_user_profile(
 
 
 @router.put("/me/name")
-async def update_user_name(
+def update_user_name(
     body: UpdateNameRequest,
     clerk_user_id: str = Depends(require_auth),
     storage: BodhiStorage = Depends(get_storage),
@@ -161,7 +167,7 @@ async def update_user_name(
     return {"success": True, "full_name": body.full_name}
 
 @router.put("/me/experience")
-async def update_user_experience(
+def update_user_experience(
     body: UpdateExperienceRequest,
     clerk_user_id: str = Depends(require_auth),
     storage: BodhiStorage = Depends(get_storage),

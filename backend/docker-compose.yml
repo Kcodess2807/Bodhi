@@ -1,10 +1,6 @@
 services:
-  # Backend API Service - FastAPI with ML models
   api:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    container_name: bodhi-api
+    build: .
     restart: unless-stopped
     ports:
       # Host port is configurable (API_HOST_PORT in .env) to avoid clashes with
@@ -13,10 +9,7 @@ services:
     env_file:
       - .env
     environment:
-      # Override Redis URL to use Docker network
       - REDIS_URL=redis://redis:6379
-      # Python environment
-      - PYTHONUNBUFFERED=1
     depends_on:
       redis:
         condition: service_healthy
@@ -25,45 +18,25 @@ services:
       # restart the container to pick changes up).
       - ./src:/app/src
       # Persist model downloads across restarts
-      - deepface_models:/root/.deepface
-      - yolo_models:/root/ultralytics
+      - model_cache:/root/.deepface
+      - yolo_cache:/root/ultralytics
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)"]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 60s
 
-  # Redis Service - Caching and session management
   redis:
     image: redis:7-alpine
-    container_name: bodhi-redis
     restart: unless-stopped
-    command: >
-      redis-server
-      --save ""
-      --appendonly no
-      --maxmemory 256mb
-      --maxmemory-policy allkeys-lru
-    ports:
-      - "6379:6379"
-    networks:
-      - bodhi-network
+    command: redis-server --save "" --appendonly no --maxmemory 256mb --maxmemory-policy allkeys-lru
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
-      start_period: 10s
 
-# Named volumes for persistent data
 volumes:
-  deepface_models:
-    driver: local
-  yolo_models:
-    driver: local
-
-# Custom network for service communication
-networks:
-  bodhi-network:
-    driver: bridge
+  model_cache:
+  yolo_cache:

@@ -37,11 +37,11 @@ export default function DemoIndexPage() {
 
         <div className="mt-8 grid gap-4 md:grid-cols-2">
           {DEMO_PHASES.map((demo) => (
-            <Link key={demo.phase} href={`/interview/demo/${demo.phase}`}>
+            <Link key={demo.phase} href={`/interview?demo=true&phase=${demo.phase}`}>
               <Card interactive className="p-5">
                 <h3 className="text-[15px] font-semibold text-[#1a1a1a]">{demo.title}</h3>
                 <p className="mt-1 text-sm text-neutral-500">{demo.description}</p>
-                <p className="mt-3 text-xs text-neutral-400">
+                <p className="mt-3 text-xs text-neutral-500">
                   3–5 questions · ~5–8 minutes · GrowthX context
                 </p>
               </Card>

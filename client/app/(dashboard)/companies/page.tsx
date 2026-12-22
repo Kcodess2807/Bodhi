@@ -20,6 +20,7 @@ import {
   type CompanyProfile,
   createCompany,
   deleteCompany,
+  errorMessage,
   listCompanies,
 } from "@/lib/api";
 
@@ -48,7 +49,7 @@ export default function CompaniesPage() {
     listCompanies()
       .then(setCompanies)
       .catch((e) => {
-        setMsg(String(e));
+        setMsg(errorMessage(e));
         setMsgType("error");
       })
       .finally(() => setLoading(false));
@@ -68,7 +69,7 @@ export default function CompaniesPage() {
       setMsgType("success");
       load();
     } catch (err) {
-      setMsg(String(err));
+      setMsg(errorMessage(err));
       setMsgType("error");
     } finally {
       setSubmitting(false);
@@ -85,7 +86,7 @@ export default function CompaniesPage() {
       setSelected(null);
       load();
     } catch (err) {
-      setMsg(String(err));
+      setMsg(errorMessage(err));
       setMsgType("error");
     }
   };

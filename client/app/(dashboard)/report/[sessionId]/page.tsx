@@ -10,10 +10,13 @@ import {
 } from "@/components/app/ui/icons";
 import { Button } from "@/components/app/ui/button";
 import { Card } from "@/components/app/ui/card";
-import { Spinner } from "@/components/app/ui/feedback";
+import { Alert, Spinner } from "@/components/app/ui/feedback";
 import {
+  ApiError,
   type InterviewReport,
+  companyLabel,
   downloadReportPDF,
+  errorMessage,
   getInterviewReport,
 } from "@/lib/api";
 
@@ -100,6 +103,7 @@ export default function ReportPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [downloadingPDF, setDownloadingPDF] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
 
   useEffect(() => {
     if (!sessionId) return;
@@ -120,10 +124,10 @@ export default function ReportPage() {
           setLoading(false);
           return;
         } catch (err) {
-          const msg = String(err);
-          if (!msg.includes("404")) {
+          // 404 means the report isn't written yet. Anything else is final.
+          if (!(err instanceof ApiError && err.status === 404)) {
             if (!cancelled) {
-              setError(msg);
+              setError(errorMessage(err));
               setLoading(false);
             }
             return;
@@ -145,10 +149,11 @@ export default function ReportPage() {
 
   const handleDownloadPDF = async () => {
     setDownloadingPDF(true);
+    setDownloadError("");
     try {
       await downloadReportPDF(sessionId);
     } catch (err) {
-      setError(String(err));
+      setDownloadError(errorMessage(err));
     } finally {
       setDownloadingPDF(false);
     }
@@ -195,7 +200,7 @@ export default function ReportPage() {
             </h1>
             <p className="mt-1 text-sm text-neutral-500">
               {info.target_role}
-              {info.target_company ? ` at ${info.target_company}` : ""}
+              {companyLabel(info.target_company) && ` at ${info.target_company}`}
             </p>
           </div>
 
@@ -211,10 +216,12 @@ export default function ReportPage() {
             </div>
             <div className="space-y-1 text-right text-sm text-neutral-500">
               <p>
-                <span className="font-semibold text-[#1a1a1a]">{report.total_questions}</span> questions
+                <span className="font-semibold text-[#1a1a1a]">{report.total_questions}</span>{" "}
+                {report.total_questions === 1 ? "question" : "questions"}
               </p>
               <p>
-                <span className="font-semibold text-[#1a1a1a]">{phases.length}</span> phases
+                <span className="font-semibold text-[#1a1a1a]">{phases.length}</span>{" "}
+                {phases.length === 1 ? "phase" : "phases"}
               </p>
             </div>
           </div>
@@ -239,6 +246,11 @@ export default function ReportPage() {
             Download PDF
           </Button>
         </div>
+        {downloadError && (
+          <div className="mt-4">
+            <Alert>{downloadError}</Alert>
+          </div>
+        )}
       </Card>
 
       <section className="space-y-4">
@@ -315,31 +327,52 @@ export default function ReportPage() {
         </div>
       </section>
 
+      {Object.keys(report.custom_metric_scores ?? {}).length > 0 && (
+        <section className="space-y-4">
+          <SectionTitle>Company metrics</SectionTitle>
+          <Card className="p-5">
+            <dl className="space-y-3 text-sm">
+              {Object.entries(report.custom_metric_scores!).map(([name, assessment]) => (
+                <div key={name}>
+                  <dt className="font-semibold text-[#1a1a1a]">{name}</dt>
+                  <dd className="text-neutral-600">{assessment}</dd>
+                </div>
+              ))}
+            </dl>
+          </Card>
+        </section>
+      )}
+
       <section className="space-y-4">
         <SectionTitle>Behavioral analytics</SectionTitle>
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <StatCard
-            label="Confidence score"
-            value={behavior.avg_confidence_score}
-            unit="/100"
-            accent={behavior.avg_confidence_score >= 60 ? "#16a34a" : "#ef4444"}
-          />
-          <StatCard
-            label="Speaking rate"
-            value={behavior.avg_speaking_rate}
-            unit="WPM"
-            accent={
-              behavior.avg_speaking_rate >= 100 && behavior.avg_speaking_rate <= 170
-                ? "#16a34a"
-                : "#d97706"
-            }
-          />
-          <StatCard
-            label="Filler rate"
-            value={behavior.avg_filler_rate.toFixed(1)}
-            unit="%"
-            accent={behavior.avg_filler_rate <= 5 ? "#16a34a" : "#ef4444"}
-          />
+          {/* Typed answers have no pace, fillers or vocal confidence to measure. */}
+          {behavior.avg_speaking_rate > 0 && (
+            <>
+              <StatCard
+                label="Confidence score"
+                value={behavior.avg_confidence_score}
+                unit="/100"
+                accent={behavior.avg_confidence_score >= 60 ? "#16a34a" : "#ef4444"}
+              />
+              <StatCard
+                label="Speaking rate"
+                value={behavior.avg_speaking_rate}
+                unit="WPM"
+                accent={
+                  behavior.avg_speaking_rate >= 100 && behavior.avg_speaking_rate <= 170
+                    ? "#16a34a"
+                    : "#d97706"
+                }
+              />
+              <StatCard
+                label="Filler rate"
+                value={behavior.avg_filler_rate.toFixed(1)}
+                unit="%"
+                accent={behavior.avg_filler_rate <= 5 ? "#16a34a" : "#ef4444"}
+              />
+            </>
+          )}
           <StatCard label="Data points" value={behavior.total_data_points} />
         </div>
 
@@ -372,7 +405,7 @@ export default function ReportPage() {
               <p className="mb-2 text-xs text-neutral-400">Behavioral flags</p>
               <div className="flex flex-wrap gap-1.5">
                 {behavior.behavioral_flags.map((flag, i) => (
-                  <GradeBadge key={i} text={flag} color="#d97706" />
+                  <GradeBadge key={i} text={flag.replaceAll("_", " ")} color="#d97706" />
                 ))}
               </div>
             </div>

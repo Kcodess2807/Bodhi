@@ -26,6 +26,7 @@ import { Chip } from "@/components/app/ui/chip";
 import { Spinner } from "@/components/app/ui/feedback";
 import {
   type InterviewHistoryItem,
+  companyLabel,
   getUserProfile,
   listCompanies,
   listRoles,
@@ -346,7 +347,7 @@ export default function DashboardPage() {
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold text-[#1a1a1a]">
                         {session.target_role || "Interview"}
-                        {session.target_company ? (
+                        {companyLabel(session.target_company) ? (
                           <span className="font-normal text-neutral-400">
                             {" "}
                             at {session.target_company}

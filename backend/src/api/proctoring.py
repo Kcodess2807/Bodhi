@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import numpy as np
-import cv2
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from loguru import logger
-from typing import Dict, Optional
+from typing import Dict
 from datetime import datetime, timezone
 import json
 import asyncio
 
-from src.api.auth import authenticate_websocket
+from src.api.auth import authenticate_websocket, owns
 from src.api.deps import get_storage, require_auth
 from src.api.limits import MAX_WS_FRAME_CHARS
 from src.storage import BodhiStorage
@@ -64,9 +63,8 @@ async def proctoring_websocket(websocket: WebSocket, session_id: str):
 
     app_state = websocket.app.state
     storage = getattr(app_state, "storage", None)
-    info = storage.get_session_info(session_id) if storage else None
-    owner = info.get("clerk_user_id") if info else None
-    if owner not in (None, "", ws_user_id):
+    info = await asyncio.to_thread(storage.get_session_info, session_id)
+    if not info or not owns(info.get("clerk_user_id"), ws_user_id):
         logger.warning(
             f"Proctoring WS auth: user {ws_user_id} denied for session {session_id}"
         )
@@ -181,13 +179,16 @@ async def _run_browser_proctoring(websocket: WebSocket, session_id: str, storage
             msg_type = message.get("type")
 
             if msg_type == "client_violation":
-                vtype = (message.get("violation_type") or "unknown").strip()
-                severity = (message.get("severity") or "medium").strip()
-                vmsg = (message.get("message") or vtype).strip()
+                vtype = str(message.get("violation_type") or "unknown").strip()[:64]
+                severity = message.get("severity")
+                if severity not in ("low", "medium", "high"):
+                    severity = "medium"
+                vmsg = str(message.get("message") or vtype).strip()[:500]
                 violation_count += 1
                 if storage:
                     try:
-                        storage.save_proctoring_violation(
+                        await asyncio.to_thread(
+                            storage.save_proctoring_violation,
                             session_id=session_id,
                             violation_type=vtype,
                             severity=severity,
@@ -217,7 +218,8 @@ async def _run_browser_proctoring(websocket: WebSocket, session_id: str, storage
                 # Facial emotion / posture / gaze sample from the browser.
                 if storage:
                     try:
-                        storage.save_sentiment_data(
+                        await asyncio.to_thread(
+                            storage.save_sentiment_data,
                             session_id,
                             emotion=(message.get("emotion") or None),
                             posture=(message.get("posture") or None),
@@ -400,8 +402,7 @@ async def get_session_summary(
 ):
     """Get proctoring summary for a specific session (owner only)."""
     info = storage.get_session_info(session_id)
-    owner = info.get("clerk_user_id") if info else None
-    if owner not in (None, "", user_id):
+    if not info or not owns(info.get("clerk_user_id"), user_id):
         raise HTTPException(status_code=404, detail=f"Session {session_id} not found or already ended.")
 
     if session_id not in _active_proctoring_sessions:

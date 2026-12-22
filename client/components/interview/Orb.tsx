@@ -5,9 +5,10 @@
  * https://ui.elevenlabs.io/docs/components/orb
  *
  * Vendored via new_client_implemntation, kept close to upstream.
- * Changes: TSX, perlin texture served from /public, trimmed unused props.
+ * Changes: TSX, perlin texture served from /public, trimmed unused props,
+ * moves with the real voice level, and survives browsers without WebGL.
  */
-import { Suspense, useEffect, useMemo, useRef } from "react";
+import { Component, Suspense, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { Canvas, useFrame, useThree, useLoader } from "@react-three/fiber";
 import * as THREE from "three";
 
@@ -18,6 +19,8 @@ interface OrbProps {
   seed?: number;
   agentState?: OrbAgentState;
   className?: string;
+  /** Loudness of whoever is talking (RMS, roughly 0-0.2). Read once per frame. */
+  getLevel: () => number;
 }
 
 // Static gradient shown while the WebGL scene mounts and its texture loads —
@@ -35,25 +38,39 @@ function OrbFallback({ colors }: { colors: [string, string] }) {
   );
 }
 
+// <Canvas> throws when there is no WebGL. The gradient behind it is enough then;
+// an interview must not end over a decoration.
+class IgnoreErrors extends Component<{ children: ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError = () => ({ failed: true });
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
 export function Orb({
   colors = ["#D97757", "#F2C4A8"],
   seed,
   agentState = null,
   className,
+  getLevel,
 }: OrbProps) {
   return (
-    <div className={`relative ${className ?? ""}`}>
-      <div className="absolute inset-0 -z-10">
+    <div aria-hidden className={`relative isolate ${className ?? ""}`}>
+      {/* Slightly smaller than the orb, which covers it once drawn. */}
+      <div className="absolute inset-[6%] -z-10">
         <OrbFallback colors={colors} />
       </div>
-      <Canvas
-        resize={{ debounce: 100 }}
-        gl={{ alpha: true, antialias: true, premultipliedAlpha: true }}
-      >
-        <Suspense fallback={null}>
-          <Scene colors={colors} seed={seed} agentState={agentState} />
-        </Suspense>
-      </Canvas>
+      <IgnoreErrors>
+        <Canvas
+          resize={{ debounce: 100 }}
+          gl={{ alpha: true, antialias: true, premultipliedAlpha: true }}
+        >
+          <Suspense fallback={null}>
+            <Scene colors={colors} seed={seed} agentState={agentState} getLevel={getLevel} />
+          </Suspense>
+        </Canvas>
+      </IgnoreErrors>
     </div>
   );
 }
@@ -62,10 +79,12 @@ function Scene({
   colors,
   seed,
   agentState,
+  getLevel,
 }: {
   colors: [string, string];
   seed?: number;
   agentState: OrbAgentState;
+  getLevel: () => number;
 }) {
   const { gl } = useThree();
   const circleRef = useRef<THREE.Mesh<THREE.CircleGeometry, THREE.ShaderMaterial> | null>(
@@ -112,15 +131,17 @@ function Scene({
     let targetIn = 0;
     let targetOut = 0.3;
     const t = u.uTime.value * 2;
+    // The square root spreads out the quiet end, where most speech sits.
+    const level = clamp01(Math.sqrt(getLevel()) * 1.8);
     if (agentRef.current === null) {
       targetIn = 0;
       targetOut = 0.3;
     } else if (agentRef.current === "listening") {
-      targetIn = clamp01(0.55 + Math.sin(t * 3.2) * 0.35);
+      targetIn = clamp01(0.2 + level * 0.8);
       targetOut = 0.45;
     } else if (agentRef.current === "talking") {
-      targetIn = clamp01(0.65 + Math.sin(t * 4.8) * 0.22);
-      targetOut = clamp01(0.75 + Math.sin(t * 3.6) * 0.22);
+      targetIn = clamp01(0.4 + level * 0.5);
+      targetOut = clamp01(0.5 + level * 0.5);
     } else {
       const base = 0.38 + 0.07 * Math.sin(t * 0.7);
       const wander = 0.05 * Math.sin(t * 2.1) * Math.sin(t * 0.37 + 1.2);

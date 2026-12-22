@@ -1,473 +1,475 @@
 "use client";
 
-import { useEffect, useState, RefObject } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import dynamic from "next/dynamic";
 import {
-  AlertIcon,
+  CameraOffIcon,
+  CaptionsIcon,
   ClockIcon,
+  CodeIcon,
   EndCallIcon,
-  EyeIcon,
+  KeyboardIcon,
   MicIcon,
   MicOffIcon,
+  SendIcon,
 } from "@/components/app/ui/icons";
-import { Orb, type OrbAgentState } from "@/components/interview/Orb";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from "@/components/ui/alert-dialog";
+import { Button } from "@/components/app/ui/button";
+import type { OrbAgentState } from "@/components/interview/Orb";
+import type { LiveError, LiveStatus, SpeechMetrics, Turn } from "@/hooks/useLiveInterview";
+import type { Violation } from "@/hooks/useProctoring";
 import { cn } from "@/lib/utils";
 
-interface Violation {
-  violation_type: string;
-  severity: string;
-  message: string;
-  timestamp: string;
-}
+// three.js is large; load it with the live screen, not the setup form.
+const Orb = dynamic(() => import("@/components/interview/Orb").then((m) => m.Orb), { ssr: false });
 
-interface Turn {
-  speaker: "user" | "bodhi";
-  text: string;
-  phase?: string;
-}
+export const PHASE_LABELS: Record<string, string> = {
+  intro: "Introduction",
+  technical: "Technical",
+  behavioral: "Behavioral",
+  dsa: "Coding",
+  project: "Projects",
+  wrapup: "Wrap-up",
+};
+const PHASES = Object.keys(PHASE_LABELS);
+const CODE_PHASES = ["technical", "dsa"];
 
-interface SentimentData {
-  emotion: string;
-  emotionConfidence: number;
-  sentiment: string;
-  speechRateWpm: number;
-  confidenceScore: number;
-  flags: string[];
-}
-
-interface InterviewSessionViewProps {
-  sessionId: string;
-  videoRef: RefObject<HTMLVideoElement | null>;
-  transcript: Turn[];
-  phase: string;
-  onEndSession: () => void;
-  proctoringActive: boolean;
-  sessionFlagged: boolean;
-  cameraError: string;
-  cameraAvailable: boolean;
-  sentimentData?: SentimentData | null;
-  violationCount?: number;
-  violations?: Violation[];
-  interviewerPersona?: "bodhi" | "riya";
-  onEditorContentChange?: (content: string) => void;
-  interviewPhase?: string;
-  isUserSpeaking?: boolean;
-  interimTranscript?: string;
-}
-
-const ORB_COLORS: Record<string, [string, string]> = {
-  talking: ["#D97757", "#F2C4A8"],
-  listening: ["#E8A87C", "#F7DEC8"],
-  thinking: ["#C9B29B", "#EBDFD2"],
-  idle: ["#C9B29B", "#EBDFD2"],
+const ORB: Record<LiveStatus, { state: OrbAgentState; colors: [string, string] }> = {
+  speaking: { state: "talking", colors: ["#D97757", "#F2C4A8"] },
+  listening: { state: "listening", colors: ["#E8A87C", "#F7DEC8"] },
+  thinking: { state: "thinking", colors: ["#C9B29B", "#EBDFD2"] },
+  connecting: { state: "thinking", colors: ["#C9B29B", "#EBDFD2"] },
+  reconnecting: { state: "thinking", colors: ["#C9B29B", "#EBDFD2"] },
+  ended: { state: null, colors: ["#C9B29B", "#EBDFD2"] },
 };
 
-function orbStateForPhase(phase: string): OrbAgentState {
-  if (phase === "speaking") return "talking";
-  if (phase === "listening" || phase === "recording") return "listening";
-  if (phase === "processing") return "thinking";
-  return null;
+interface Props {
+  videoRef: RefObject<HTMLVideoElement | null>;
+  interviewer: string;
+  status: LiveStatus;
+  phase: string;
+  demo: boolean;
+  turns: Turn[];
+  interim: string;
+  metrics: SpeechMetrics | null;
+  error: LiveError | null;
+  muted: boolean;
+  speechAvailable: boolean;
+  cameraAvailable: boolean;
+  cameraError: string;
+  attention: number | null;
+  violations: Violation[];
+  flagged: boolean;
+  ending: boolean;
+  getLevel: () => number;
+  onToggleMute: () => void;
+  onAnswer: (text: string) => void;
+  onEditorChange: (content: string) => void;
+  onEnd: () => void;
 }
 
-function MetricRow({ label, value }: { label: string; value: string }) {
+function statusText(p: Props) {
+  if (p.ending) return "Wrapping up";
+  if (p.status === "connecting") return `${p.interviewer} is joining`;
+  if (p.status === "reconnecting") return "Connection lost. Reconnecting";
+  if (p.status === "ended") return "Interview complete";
+  if (p.status === "speaking") return `${p.interviewer} is speaking`;
+  if (p.status === "thinking") return `${p.interviewer} is thinking`;
+  if (!p.speechAvailable) return "Type your answer below";
+  if (p.muted) return "You're muted";
+  return "Listening. Go ahead";
+}
+
+export function InterviewSessionView(p: Props) {
+  const [tab, setTab] = useState<"transcript" | "code">("transcript");
+  const [typing, setTyping] = useState(false);
+  const endDialog = useRef<HTMLDialogElement>(null);
+
+  const canCode = CODE_PHASES.includes(p.phase);
+  const showTyping = typing || !p.speechAvailable;
+  const lastBodhi = p.turns.findLast((t) => t.speaker === "bodhi")?.text;
+  const caption = p.interim || (p.status === "thinking" ? p.turns.at(-1)?.text : lastBodhi) || "";
+
+  // Bring the editor forward when a coding round starts.
+  const [lastPhase, setLastPhase] = useState(p.phase);
+  if (p.phase !== lastPhase) {
+    setLastPhase(p.phase);
+    setTab(p.phase === "dsa" ? "code" : canCode ? tab : "transcript");
+  }
+
   return (
-    <div className="flex items-center justify-between text-xs">
-      <span className="text-neutral-500">{label}</span>
-      <span className="font-medium capitalize text-[#1a1a1a]">{value}</span>
+    <div className="flex min-h-dvh flex-col bg-bodhi-bg text-[#1a1a1a] lg:h-dvh">
+      <header className="flex items-center justify-between gap-3 border-b border-bodhi-line bg-bodhi-surface px-4 py-3 sm:px-6">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          <h1 className="font-serif text-[21px] italic leading-none">{p.interviewer}</h1>
+          <span className="rounded-full bg-[#a34a26] px-2.5 py-0.5 text-xs font-medium text-white">
+            {PHASE_LABELS[p.phase] ?? p.phase}
+          </span>
+          <span className="text-xs text-neutral-500">
+            {p.demo ? "Practice round" : `Round ${PHASES.indexOf(p.phase) + 1} of ${PHASES.length}`}
+          </span>
+        </div>
+        <Timer />
+      </header>
+
+      <main className="grid flex-1 lg:min-h-0 lg:grid-cols-[232px_minmax(0,1fr)_minmax(340px,36%)]">
+        <SessionMetrics {...p} />
+
+        <section className="flex min-h-0 flex-col max-lg:order-1">
+          <div className="grid flex-1 grid-cols-2 lg:min-h-0 lg:grid-cols-1 lg:grid-rows-2">
+            <div className="flex min-h-52 flex-col items-center justify-center gap-3 p-4 max-lg:border-r lg:border-b border-bodhi-line lg:min-h-0">
+              <Orb
+                className="size-28 sm:size-40 lg:size-[min(12rem,22dvh)]"
+                agentState={ORB[p.status].state}
+                colors={ORB[p.status].colors}
+                getLevel={p.getLevel}
+              />
+              <p role="status" className="text-center text-sm font-medium text-neutral-600">
+                {statusText(p)}
+              </p>
+            </div>
+            <SelfView {...p} />
+          </div>
+          <div className="border-t border-bodhi-line bg-bodhi-surface px-5 py-4">
+            <p
+              className={cn(
+                "mx-auto max-h-28 min-h-14 max-w-2xl overflow-y-auto text-center text-[17px] leading-relaxed text-pretty",
+                p.interim && "text-neutral-500",
+              )}
+            >
+              {caption}
+            </p>
+            {p.error && !p.error.fatal && (
+              <p
+                role="alert"
+                className="mx-auto mt-3 max-w-lg rounded-lg border border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900"
+              >
+                {p.error.message}
+              </p>
+            )}
+          </div>
+        </section>
+
+        <aside className="flex min-h-[420px] flex-col border-bodhi-line bg-bodhi-surface max-lg:order-2 max-lg:border-t lg:min-h-0 lg:border-l">
+          <div role="tablist" aria-label="Side panel" className="flex gap-1 border-b border-bodhi-line p-2">
+            <Tab id="transcript" active={tab} onSelect={setTab}>
+              <CaptionsIcon size={16} /> Transcript
+            </Tab>
+            {canCode && (
+              <Tab id="code" active={tab} onSelect={setTab}>
+                <CodeIcon size={16} /> Code
+              </Tab>
+            )}
+          </div>
+          <div
+            role="tabpanel"
+            id="panel-transcript"
+            aria-labelledby="tab-transcript"
+            hidden={tab !== "transcript"}
+            className="min-h-0 flex-1"
+          >
+            <Transcript turns={p.turns} interim={p.interim} interviewer={p.interviewer} />
+          </div>
+          {canCode && (
+            // Hidden rather than unmounted, so switching tabs keeps the code.
+            <div
+              role="tabpanel"
+              id="panel-code"
+              aria-labelledby="tab-code"
+              hidden={tab !== "code"}
+              className="min-h-0 flex-1"
+            >
+              <CodeEditor onChange={p.onEditorChange} interviewer={p.interviewer} />
+            </div>
+          )}
+        </aside>
+      </main>
+
+      <footer className="sticky bottom-0 z-10 flex flex-col items-center gap-3 border-t border-bodhi-line bg-bodhi-surface px-4 py-3">
+        {showTyping && (
+          <TypedAnswer
+            onSend={p.onAnswer}
+            disabled={p.ending || p.status === "connecting" || p.status === "reconnecting"}
+          />
+        )}
+        <div className="flex items-center gap-3">
+          <Button variant="secondary" aria-pressed={p.muted} onClick={p.onToggleMute} className={cn("h-12", p.muted && PRESSED)}>
+            {p.muted ? <MicOffIcon size={19} /> : <MicIcon size={19} />}
+            {p.muted ? "Unmute" : "Mute"}
+          </Button>
+          <Button variant="secondary" aria-pressed={showTyping} onClick={() => setTyping(!typing)} className={cn("h-12", showTyping && PRESSED)}>
+            <KeyboardIcon size={19} />
+            Type
+          </Button>
+          <Button onClick={() => endDialog.current?.showModal()} disabled={p.ending} className={cn("h-12", RED)}>
+            <EndCallIcon size={19} />
+            {p.ending ? "Ending…" : "End"}
+          </Button>
+        </div>
+      </footer>
+
+      <dialog
+        ref={endDialog}
+        aria-labelledby="end-title"
+        className="m-auto w-[min(27rem,calc(100vw-2rem))] rounded-2xl border border-bodhi-line bg-bodhi-surface p-6 text-[#1a1a1a] shadow-2xl backdrop:bg-black/40 backdrop:backdrop-blur-sm"
+      >
+        <h2 id="end-title" className="text-lg font-semibold tracking-tight">
+          End the interview?
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed text-neutral-600">
+          You&apos;ll get a report on the questions you&apos;ve answered so far. You can&apos;t return to this
+          interview.
+        </p>
+        <form method="dialog" className="mt-6 flex justify-end gap-2">
+          <Button variant="secondary">Keep going</Button>
+          <Button onClick={p.onEnd} className={RED}>
+            End interview
+          </Button>
+        </form>
+      </dialog>
     </div>
   );
 }
 
-export function InterviewSessionView({
-  videoRef,
-  transcript,
-  phase,
-  onEndSession,
-  proctoringActive,
-  sessionFlagged,
-  cameraError,
-  cameraAvailable,
-  sentimentData,
-  violationCount = 0,
-  violations = [],
-  interviewerPersona = "bodhi",
-  onEditorContentChange,
-  interviewPhase = "intro",
-  isUserSpeaking = false,
-  interimTranscript = "",
-}: InterviewSessionViewProps) {
-  const [isMicOn, setIsMicOn] = useState(true);
-  const [editorContent, setEditorContent] = useState("");
-  const [showEndConfirm, setShowEndConfirm] = useState(false);
-  const [elapsed, setElapsed] = useState(0);
+const PRESSED = "border-[#1a1a1a] bg-[#1a1a1a] text-white hover:bg-black hover:border-black";
+const RED = "bg-red-700 hover:bg-red-800";
 
+function Timer() {
+  const [seconds, setSeconds] = useState(0);
   useEffect(() => {
-    const t = setInterval(() => setElapsed((e) => e + 1), 1000);
-    return () => clearInterval(t);
+    const started = Date.now();
+    const id = setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(id);
   }, []);
-
-  const elapsedLabel = `${String(Math.floor(elapsed / 60)).padStart(2, "0")}:${String(
-    elapsed % 60,
-  ).padStart(2, "0")}`;
-
-  const attentionScore = Math.max(40, 100 - violationCount * 6);
-
-  const personaName = interviewerPersona === "riya" ? "Riya" : "Bodhi";
-  const isTechnicalPhase = interviewPhase === "technical";
-
-  const handleEditorChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const content = e.target.value;
-    setEditorContent(content);
-    onEditorContentChange?.(content);
-  };
-
-  const liveCaption = interimTranscript || transcript[transcript.length - 1]?.text;
-
-  const phaseText = (() => {
-    if (phase === "listening" && isUserSpeaking) return "You're speaking";
-    switch (phase) {
-      case "listening": return "Listening…";
-      case "recording": return "Recording";
-      case "processing": return "Processing";
-      case "speaking": return "Interviewer speaking";
-      default: return "Active";
-    }
-  })();
-
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-bodhi-bg">
-      <header className="flex items-center justify-between border-b border-bodhi-line bg-bodhi-surface px-6 py-3">
-        <div className="flex items-center gap-3">
-          <h1
-            className="text-[19px] italic text-[#1a1a1a]"
-            style={{ fontFamily: "var(--font-instrument-serif)" }}
-          >
-            {personaName}
-          </h1>
-          <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 text-xs font-medium text-neutral-600">
-            {phaseText}
-          </span>
-          <span className="rounded-full bg-bodhi-clay px-2.5 py-0.5 text-xs font-medium capitalize text-white">
-            {interviewPhase}
-          </span>
-        </div>
+    <span
+      role="timer"
+      aria-label="Time elapsed"
+      className="flex items-center gap-1.5 text-sm font-medium tabular-nums text-neutral-500"
+    >
+      <ClockIcon size={15} />
+      {String(Math.floor(seconds / 60)).padStart(2, "0")}:{String(seconds % 60).padStart(2, "0")}
+    </span>
+  );
+}
 
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-1.5 text-sm font-medium tabular-nums text-neutral-500">
-            <ClockIcon size={15} />
-            {elapsedLabel}
-          </div>
-          <button
-            onClick={() => setShowEndConfirm(true)}
-            className="rounded-lg border border-red-200 px-3 py-1.5 text-sm font-medium text-red-600 transition-colors hover:bg-red-50"
-          >
-            End session
-          </button>
-        </div>
-      </header>
-
-      <div className="flex flex-1 overflow-hidden">
-        <aside className="flex w-[280px] flex-col gap-6 border-r border-bodhi-line bg-bodhi-surface p-6">
-          <div className="space-y-3">
-            <h3 className="text-sm font-semibold text-[#1a1a1a]">Session metrics</h3>
-            <div className="flex items-center justify-between">
-              <span className="text-xs text-neutral-500">Proctoring</span>
-              <div className="flex items-center gap-2">
-                <span
-                  className={cn(
-                    "h-2 w-2 rounded-full",
-                    sessionFlagged
-                      ? "bg-red-500"
-                      : proctoringActive
-                        ? "animate-pulse bg-emerald-500"
-                        : "bg-neutral-300",
-                  )}
-                />
-                <span className="text-xs font-medium text-[#1a1a1a]">
-                  {sessionFlagged
-                    ? "Flagged"
-                    : proctoringActive
-                      ? "Active"
-                      : !cameraAvailable
-                        ? "Disabled"
-                        : "Inactive"}
-                </span>
-              </div>
-            </div>
-
-            {cameraError && (
-              <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-                {cameraError}
-              </div>
-            )}
-
-            {sessionFlagged && (
-              <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2">
-                <AlertIcon size={14} className="mt-0.5 shrink-0 text-red-600" />
-                <p className="text-xs text-red-700">Session flagged due to violations</p>
-              </div>
-            )}
-          </div>
-
-          <div>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs text-neutral-500">Attention score</span>
-              <span className="text-sm font-semibold text-[#1a1a1a]">{attentionScore}%</span>
-            </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-neutral-100">
-              <div
-                className="h-full rounded-full bg-bodhi-clay transition-all duration-500"
-                style={{ width: `${attentionScore}%` }}
-              />
-            </div>
-          </div>
-
-          <div className="space-y-2">
-            <h4 className="text-xs font-semibold text-[#1a1a1a]">Sentiment</h4>
-            <MetricRow
-              label="Confidence"
-              value={sentimentData ? `${sentimentData.confidenceScore}%` : "—"}
-            />
-            <MetricRow label="Emotion" value={sentimentData?.emotion || "—"} />
-            <MetricRow
-              label="Speech rate"
-              value={sentimentData ? `${sentimentData.speechRateWpm} wpm` : "—"}
-            />
-            {sentimentData?.flags && sentimentData.flags.length > 0 && (
-              <div className="flex flex-wrap gap-1 pt-1">
-                {sentimentData.flags.map((flag, i) => (
-                  <span
-                    key={i}
-                    className="rounded-md bg-neutral-100 px-2 py-0.5 text-[10px] capitalize text-neutral-600"
-                  >
-                    {flag}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs text-neutral-500">Violations</span>
-              <span
-                className={cn(
-                  "text-sm font-semibold",
-                  violationCount > 0 ? "text-red-600" : "text-[#1a1a1a]",
-                )}
-              >
-                {violationCount}
-              </span>
-            </div>
-            {violations.length > 0 && (
-              <div className="max-h-48 space-y-2 overflow-y-auto">
-                {violations.slice(-5).map((v, i) => (
-                  <div key={i} className="rounded-lg border border-red-100 bg-red-50 px-3 py-2">
-                    <p className="text-[10px] font-semibold capitalize text-red-700">
-                      {v.violation_type.replace(/_/g, " ")}
-                    </p>
-                    <p className="text-[10px] text-neutral-500">{v.message}</p>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </aside>
-
-        {isTechnicalPhase && (
-          <div className="flex flex-1 flex-col bg-[#1e1e1e]">
-            <div className="flex h-10 items-center gap-2 border-b border-black/40 px-4">
-              <div className="flex gap-1.5">
-                <span className="h-3 w-3 rounded-full bg-[#FF5F56]" />
-                <span className="h-3 w-3 rounded-full bg-[#FFBD2E]" />
-                <span className="h-3 w-3 rounded-full bg-[#27C93F]" />
-              </div>
-              <span className="ml-3 rounded bg-white/5 px-2.5 py-1 font-mono text-xs text-neutral-300">
-                interview-notes.md
-              </span>
-            </div>
-            <div className="flex flex-1 overflow-hidden">
-              <div className="w-12 select-none border-r border-white/5 py-3 pr-3 text-right font-mono text-xs text-neutral-600">
-                {Array.from({ length: 30 }, (_, i) => (
-                  <div key={i} className="leading-6">
-                    {i + 1}
-                  </div>
-                ))}
-              </div>
-              <Textarea
-                value={editorContent}
-                onChange={handleEditorChange}
-                placeholder="# Interview notes&#10;&#10;## Key points&#10;- &#10;&#10;## Questions asked&#10;- "
-                className="h-full w-full resize-none border-0 bg-transparent p-3 font-mono text-sm leading-6 text-neutral-100 placeholder:text-neutral-600 focus:outline-none focus:ring-0"
-                style={{ caretColor: "#fff", lineHeight: "1.5rem" }}
-              />
-            </div>
-            <div className="flex h-6 items-center gap-4 bg-[#1a1a1a] px-4 text-xs text-neutral-400">
-              <span>Markdown</span>
-              <span>UTF-8</span>
-              <span>Ln {editorContent.split("\n").length}</span>
-            </div>
+function SessionMetrics({ metrics, attention, violations, flagged, cameraAvailable }: Props) {
+  return (
+    <aside
+      aria-label="Session metrics"
+      className="flex flex-col gap-6 overflow-y-auto border-bodhi-line bg-bodhi-surface p-5 max-lg:order-3 max-lg:border-t lg:border-r"
+    >
+      <div>
+        <h2 className="text-sm font-semibold">Session metrics</h2>
+        <dl className="mt-3 space-y-2">
+          <Metric label="Proctoring" value={flagged ? "Flagged" : cameraAvailable ? "Camera on" : "Tabs only"} />
+          <Metric label="Facing screen" value={attention === null ? "–" : `${attention}%`} />
+        </dl>
+        {attention !== null && (
+          <div aria-hidden className="mt-2 h-1.5 overflow-hidden rounded-full bg-neutral-100">
+            <div className="h-full rounded-full bg-bodhi-clay transition-all duration-500" style={{ width: `${attention}%` }} />
           </div>
         )}
-
-        <div
-          className={cn(
-            "relative flex border-l border-bodhi-line bg-bodhi-surface",
-            isTechnicalPhase ? "w-[38%] flex-col" : "flex-1 flex-row",
-          )}
-        >
-          <div
-            className={cn(
-              "relative flex flex-1 flex-col items-center justify-center bg-bodhi-bg p-6",
-              isTechnicalPhase ? "border-b border-bodhi-line" : "border-r border-bodhi-line",
-            )}
-          >
-            <Orb
-              className="h-48 w-48"
-              agentState={orbStateForPhase(phase)}
-              colors={ORB_COLORS[orbStateForPhase(phase) ?? "idle"]}
-            />
-            <div className="absolute bottom-6 flex flex-col items-center gap-1.5">
-              <p
-                className="text-[17px] italic text-[#1a1a1a]"
-                style={{ fontFamily: "var(--font-instrument-serif)" }}
-              >
-                {personaName}
-              </p>
-              <span className="rounded-full bg-black/[0.05] px-2.5 py-0.5 text-xs font-medium text-neutral-600">
-                Interviewer
-              </span>
-            </div>
-          </div>
-
-          <div className="relative flex flex-1 flex-col">
-            {cameraAvailable ? (
-              <div
-                className={cn(
-                  "absolute inset-0",
-                  isUserSpeaking && "ring-4 ring-inset ring-emerald-400/70",
-                )}
-              >
-                <video
-                  ref={videoRef}
-                  autoPlay
-                  muted
-                  playsInline
-                  className="h-full w-full bg-neutral-900 object-cover"
-                  style={{ transform: "scaleX(-1)" }}
-                />
-                {proctoringActive && (
-                  <div className="absolute right-4 top-4 flex items-center gap-1.5 rounded-full bg-emerald-500/90 px-3 py-1.5 text-white shadow">
-                    <EyeIcon size={14} />
-                    <span className="text-xs font-medium">Monitored</span>
-                  </div>
-                )}
-                {isUserSpeaking && (
-                  <div className="absolute left-4 top-4 flex items-center gap-1.5 rounded-full bg-emerald-500/90 px-3 py-1.5 text-white shadow">
-                    <MicIcon size={14} className="animate-pulse" />
-                    <span className="text-xs font-medium">Speaking</span>
-                  </div>
-                )}
-                <div className="absolute bottom-0 left-0 right-0 flex flex-col items-center gap-1 bg-gradient-to-t from-black/60 to-transparent pb-4 pt-12">
-                  <p className="text-sm font-semibold text-white drop-shadow">You</p>
-                </div>
-              </div>
-            ) : (
-              <div
-                className={cn(
-                  "absolute inset-0 flex flex-col items-center justify-center bg-bodhi-bg",
-                  isUserSpeaking && "ring-4 ring-inset ring-emerald-400/70",
-                )}
-              >
-                <div
-                  className={cn(
-                    "mb-4 flex h-20 w-20 items-center justify-center rounded-full bg-black/[0.06] transition-colors",
-                    isUserSpeaking && "bg-emerald-100",
-                  )}
-                >
-                  <MicOffIcon size={30} className="text-neutral-400" />
-                </div>
-                <p className="text-sm font-semibold text-[#1a1a1a]">Voice-only mode</p>
-                <p className="mt-1 max-w-[200px] text-center text-xs text-neutral-500">
-                  Turn on your camera for the full proctored experience.
-                </p>
-                <div className="absolute bottom-4">
-                  <p className="text-sm font-semibold text-[#1a1a1a]">You</p>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
       </div>
 
-      <div className="pointer-events-none fixed bottom-6 left-1/2 z-50 flex -translate-x-1/2 flex-col items-center">
-        <div className="pointer-events-auto mb-4 w-[400px] max-w-[90vw]">
-          <div className="rounded-xl border border-white/10 bg-black/80 px-4 py-3 shadow-xl backdrop-blur-md">
-            <div className="flex items-center gap-3">
-              <span className="relative flex h-2 w-2 shrink-0">
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75" />
-                <span className="relative inline-flex h-2 w-2 rounded-full bg-white" />
-              </span>
-              <p className="min-w-0 flex-1 text-sm text-white">
-                {liveCaption || "Waiting for audio…"}
-              </p>
-            </div>
-          </div>
-        </div>
-
-        <div className="pointer-events-auto flex items-center gap-4">
-          <button
-            onClick={() => setIsMicOn(!isMicOn)}
-            className={cn(
-              "flex h-14 w-14 items-center justify-center rounded-full shadow-xl transition-all hover:scale-105",
-              isMicOn ? "bg-bodhi-surface text-[#1a1a1a]" : "bg-red-600 text-white",
-            )}
-            aria-label={isMicOn ? "Mute microphone" : "Unmute microphone"}
-          >
-            {isMicOn ? <MicIcon size={22} /> : <MicOffIcon size={22} />}
-          </button>
-          <button
-            onClick={() => setShowEndConfirm(true)}
-            className="flex h-14 w-14 items-center justify-center rounded-full bg-red-600 text-white shadow-xl transition-all hover:scale-105 hover:bg-red-700"
-            aria-label="End session"
-          >
-            <EndCallIcon size={22} />
-          </button>
-        </div>
+      <div>
+        <h2 className="text-sm font-semibold">Your last answer</h2>
+        <dl className="mt-3 space-y-2">
+          <Metric label="Pace" value={metrics?.speaking_rate_wpm ? `${metrics.speaking_rate_wpm} wpm` : "–"} />
+          <Metric label="Filler words" value={metrics ? `${metrics.filler_rate}%` : "–"} />
+          <Metric label="Confidence" value={metrics ? `${metrics.confidence_score}/100` : "–"} />
+          <Metric label="Tone" value={metrics?.emotion || "–"} />
+        </dl>
       </div>
 
-      <AlertDialog open={showEndConfirm} onOpenChange={setShowEndConfirm}>
-        <AlertDialogContent className="border border-bodhi-line bg-bodhi-surface">
-          <AlertDialogHeader>
-            <AlertDialogTitle className="text-[#1a1a1a]">End interview session?</AlertDialogTitle>
-            <AlertDialogDescription className="text-neutral-500">
-              This can&apos;t be undone. Your responses so far will be used to generate your report.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Continue interview</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => {
-                setShowEndConfirm(false);
-                onEndSession();
-              }}
-              className="bg-red-600 text-white hover:bg-red-700"
-            >
-              End session
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <div>
+        <h2 className="flex justify-between text-sm font-semibold">
+          Proctoring notes <span className="tabular-nums">{violations.length}</span>
+        </h2>
+        <ul className="mt-3 space-y-2">
+          {violations.slice(-4).map((v) => (
+            <li key={v.timestamp + v.violation_type} className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950">
+              <span className="block font-semibold first-letter:uppercase">{v.violation_type.replaceAll("_", " ")}</span>
+              <span className="mt-0.5 block text-amber-900">{v.message}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
+    </aside>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex items-center justify-between text-xs">
+      <dt className="text-neutral-500">{label}</dt>
+      <dd className="font-medium tabular-nums first-letter:uppercase">{value}</dd>
     </div>
+  );
+}
+
+function SelfView({ videoRef, cameraAvailable, cameraError }: Props) {
+  return (
+    <div className="relative min-h-52 overflow-hidden bg-neutral-900 lg:min-h-0">
+      <video
+        ref={videoRef}
+        muted
+        playsInline
+        aria-label="Your camera"
+        className={cn("absolute inset-0 size-full -scale-x-100 object-cover", !cameraAvailable && "hidden")}
+      />
+      {cameraAvailable ? (
+        <span className="absolute bottom-3 left-3 rounded-full bg-black/60 px-2.5 py-1 text-xs font-medium text-white">
+          You
+        </span>
+      ) : (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-bodhi-bg p-4 text-center">
+          <span className="flex size-14 items-center justify-center rounded-full bg-black/[0.06] text-neutral-500">
+            <CameraOffIcon size={24} />
+          </span>
+          <p className="text-sm font-semibold">Voice only</p>
+          <p className="max-w-60 text-xs text-neutral-500">{cameraError || "Your camera is off."}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Tab(props: {
+  id: "transcript" | "code";
+  active: string;
+  onSelect: (id: "transcript" | "code") => void;
+  children: ReactNode;
+}) {
+  const selected = props.active === props.id;
+  return (
+    <button
+      type="button"
+      role="tab"
+      id={`tab-${props.id}`}
+      aria-controls={`panel-${props.id}`}
+      aria-selected={selected}
+      onClick={() => props.onSelect(props.id)}
+      className={cn(
+        "flex h-9 items-center gap-2 rounded-lg px-4 text-sm font-medium transition-colors",
+        selected ? "bg-black/[0.06]" : "text-neutral-500 hover:bg-black/[0.03] hover:text-[#1a1a1a]",
+      )}
+    >
+      {props.children}
+    </button>
+  );
+}
+
+function Transcript({ turns, interim, interviewer }: { turns: Turn[]; interim: string; interviewer: string }) {
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    box.current?.scrollTo({ top: box.current.scrollHeight });
+  }, [turns, interim]);
+  return (
+    <div
+      ref={box}
+      tabIndex={0}
+      role="log"
+      aria-label="Transcript"
+      className="h-full max-h-[60vh] space-y-5 overflow-y-auto p-5 lg:max-h-none"
+    >
+      {turns.map((turn, i) => (
+        <div key={i}>
+          <p className="text-xs font-semibold text-neutral-500">{turn.speaker === "user" ? "You" : interviewer}</p>
+          <p className="mt-1 text-[15px] leading-relaxed break-words whitespace-pre-wrap">{turn.text}</p>
+        </div>
+      ))}
+      {interim && (
+        <div aria-hidden>
+          <p className="text-xs font-semibold text-neutral-500">You</p>
+          <p className="mt-1 text-[15px] leading-relaxed text-neutral-500">{interim}</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function CodeEditor({ onChange, interviewer }: { onChange: (code: string) => void; interviewer: string }) {
+  const [code, setCode] = useState("");
+  const gutter = useRef<HTMLDivElement>(null);
+  // Set by Escape, so that Tab can leave the editor for keyboard users.
+  const releaseTab = useRef(false);
+
+  useEffect(() => {
+    const id = setTimeout(() => onChange(code), 400);
+    return () => clearTimeout(id);
+  }, [code, onChange]);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === "Escape") releaseTab.current = true;
+    else if (e.key === "Tab" && !e.shiftKey && !releaseTab.current) {
+      e.preventDefault();
+      const { selectionStart, selectionEnd } = e.currentTarget;
+      e.currentTarget.setRangeText("  ", selectionStart, selectionEnd, "end");
+      setCode(e.currentTarget.value);
+    } else releaseTab.current = false;
+  };
+
+  return (
+    <div className="flex h-full min-h-[360px] flex-col bg-[#1e1e1e] text-neutral-100">
+      <div className="flex min-h-0 flex-1 font-mono text-[13px] leading-6">
+        <div
+          ref={gutter}
+          aria-hidden
+          className="overflow-hidden border-r border-white/5 py-3 pr-3 pl-4 text-right text-neutral-500 select-none"
+        >
+          {code.split("\n").map((_, i) => (
+            <div key={i}>{i + 1}</div>
+          ))}
+        </div>
+        <textarea
+          aria-label="Code editor"
+          aria-describedby="editor-help"
+          value={code}
+          wrap="off"
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          maxLength={50_000}
+          onChange={(e) => setCode(e.target.value)}
+          onKeyDown={onKeyDown}
+          onScroll={(e) => {
+            if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop;
+          }}
+          placeholder="Write your solution in any language"
+          className="min-w-0 flex-1 resize-none bg-transparent p-3 outline-none placeholder:text-neutral-400"
+        />
+      </div>
+      <p id="editor-help" className="border-t border-white/10 px-4 py-2 text-xs text-neutral-300">
+        {interviewer} sees this code each time you finish an answer. Press Escape, then Tab, to leave the editor.
+      </p>
+    </div>
+  );
+}
+
+function TypedAnswer({ onSend, disabled }: { onSend: (text: string) => void; disabled: boolean }) {
+  const [text, setText] = useState("");
+  return (
+    <form
+      className="flex w-full max-w-2xl gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!text.trim() || disabled) return;
+        onSend(text.trim());
+        setText("");
+      }}
+    >
+      <input
+        autoFocus
+        aria-label="Your answer"
+        placeholder="Type your answer"
+        value={text}
+        maxLength={8000}
+        onChange={(e) => setText(e.target.value)}
+        className="h-11 min-w-0 flex-1 rounded-full border border-bodhi-line bg-white px-4 text-[15px] outline-none focus:border-bodhi-clay/60 focus:ring-4 focus:ring-bodhi-clay/15"
+      />
+      <Button type="submit" aria-label="Send answer" disabled={disabled || !text.trim()} className="size-11 px-0">
+        <SendIcon size={18} />
+      </Button>
+    </form>
   );
 }

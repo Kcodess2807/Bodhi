@@ -144,6 +144,7 @@ export default function Navbar() {
                   {isLanding && (
                     <Link
                       href="/interview"
+                      prefetch={false}
                       className="h-[34px] px-5 hidden sm:flex items-center justify-center bg-bodhi-clay text-white text-[11px] uppercase tracking-[0.05em] font-medium rounded-full transition-all duration-300 hover:bg-bodhi-clay-dark active:scale-95"
                       style={{ fontFamily: "var(--font-inter)" }}
                     >
@@ -206,6 +207,7 @@ export default function Navbar() {
               {isSignedIn && isLanding && (
                 <Link
                   href="/interview"
+                  prefetch={false}
                   onClick={() => setMenuOpen(false)}
                   className="mt-1 px-4 py-3 rounded-xl text-[14px] font-medium text-[#0a0a0a] bg-black/[0.04] hover:bg-black/[0.06] transition-colors duration-200"
                   style={{ fontFamily: "'Inter', sans-serif" }}

@@ -1,5 +1,7 @@
 """LangGraph tool definitions for interview flow control."""
 
+import json
+
 from langchain_core.tools import tool
 
 from src.state import PHASES
@@ -45,8 +47,15 @@ def score_answer(
     # Weighted composite: accuracy 30%, depth 25%, communication 20%, confidence 15%, reserve 10%
     composite = round(a * 0.30 + d * 0.25 + c * 0.20 + conf * 0.15 + 0.5, 1)  # 0.5 = 10% neutral baseline
 
-    probe_flag = "PROBE" if needs_probing else "NOPROBE"
-    return f"SCORE:{composite}:{a},{d},{c},{conf}:{probe_flag}:{probe_reason}:{feedback}"
+    return "SCORE:" + json.dumps({
+        "composite": composite,
+        "accuracy": a,
+        "depth": d,
+        "communication": c,
+        "confidence": conf,
+        "probe_reason": (probe_reason or feedback) if needs_probing else "",
+        "feedback": feedback,
+    })
 
 
 @tool
@@ -62,7 +71,7 @@ def adjust_difficulty(direction: str) -> str:
 
 
 @tool
-def end_interview(summary: str) -> str:
+def end_interview(summary: str = "") -> str:
     """Conclude the interview session.
 
     Args:

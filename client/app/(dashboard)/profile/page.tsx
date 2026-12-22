@@ -20,8 +20,12 @@ import { Modal } from "@/components/app/ui/modal";
 import { PageHeader } from "@/components/app/ui/page-header";
 import {
   type UserProfileResponse,
-  downloadResumeBlob,
+  companyLabel,
+  downloadResume,
+  errorMessage,
   getUserProfile,
+  updateUserExperience,
+  updateUserName,
   uploadResume,
 } from "@/lib/api";
 
@@ -72,28 +76,18 @@ export default function ProfilePage() {
   }, [isLoaded, isSignedIn, loadProfile, router]);
 
   const updateField = async (
-    path: string,
-    body: Record<string, string>,
+    save: Promise<void>,
     onDone: () => void,
     setSaving: (v: boolean) => void,
   ) => {
+    setSaving(true);
+    setError("");
     try {
-      setSaving(true);
-      setError("");
-      const token = await getToken();
-      const res = await fetch(path, {
-        method: "PUT",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(body),
-      });
-      if (!res.ok) throw new Error("Update failed");
+      await save;
       await loadProfile();
       onDone();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Update failed.");
+      setError(errorMessage(err));
     } finally {
       setSaving(false);
     }
@@ -125,20 +119,12 @@ export default function ProfilePage() {
   };
 
   const handleDownload = async () => {
+    setDownloading(true);
+    setError("");
     try {
-      setDownloading(true);
-      const token = await getToken();
-      const { blob, filename } = await downloadResumeBlob(token ?? undefined);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = filename || "resume.pdf";
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-    } catch {
-      setError("Failed to download resume. It may not exist.");
+      await downloadResume(profile?.resume_file_name ?? null);
+    } catch (err) {
+      setError(errorMessage(err));
     } finally {
       setDownloading(false);
     }
@@ -187,6 +173,8 @@ export default function ProfilePage() {
                 value={newName}
                 autoFocus
                 placeholder="Your name"
+                aria-label="Your name"
+                maxLength={120}
                 onChange={(e) => setNewName(e.target.value)}
                 className="sm:max-w-xs"
               />
@@ -194,10 +182,10 @@ export default function ProfilePage() {
                 <Button
                   size="sm"
                   loading={savingName}
+                  disabled={!newName.trim()}
                   onClick={() =>
                     updateField(
-                      "/api/users/me/name",
-                      { full_name: newName.trim() },
+                      updateUserName(newName.trim()),
                       () => setEditingName(false),
                       setSavingName,
                     )
@@ -216,6 +204,7 @@ export default function ProfilePage() {
               <button
                 type="button"
                 title="Edit name"
+                aria-label="Edit name"
                 onClick={() => {
                   setNewName(profile?.full_name || user?.fullName || "");
                   setEditingName(true);
@@ -235,6 +224,7 @@ export default function ProfilePage() {
             {editingExp ? (
               <>
                 <Select
+                  aria-label="Experience level"
                   value={newExp}
                   onChange={(e) => setNewExp(e.target.value)}
                   className="max-w-[180px]"
@@ -249,10 +239,10 @@ export default function ProfilePage() {
                 <Button
                   size="sm"
                   loading={savingExp}
+                  disabled={!newExp}
                   onClick={() =>
                     updateField(
-                      "/api/users/me/experience",
-                      { experience_level: newExp.trim() },
+                      updateUserExperience(newExp),
                       () => setEditingExp(false),
                       setSavingExp,
                     )
@@ -329,23 +319,6 @@ export default function ProfilePage() {
                 </div>
               </div>
             )}
-            {resume.projects && resume.projects.length > 0 && (
-              <div>
-                <h4 className="text-xs font-semibold uppercase tracking-wider text-neutral-400">
-                  Projects
-                </h4>
-                <ul className="mt-2 space-y-1.5">
-                  {resume.projects.map((project, i) => (
-                    <li key={i} className="text-[13px] leading-relaxed text-neutral-600">
-                      <span className="font-semibold text-[#1a1a1a]">
-                        {project.name}
-                      </span>
-                      {project.description ? ` — ${project.description}` : ""}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
           </div>
         ) : (
           <p className="mt-4 text-sm text-neutral-500">
@@ -371,8 +344,12 @@ export default function ProfilePage() {
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold text-[#1a1a1a]">
                     {session.target_role}
-                    <span className="font-normal text-neutral-400"> at </span>
-                    {session.target_company}
+                    {companyLabel(session.target_company) && (
+                      <>
+                        <span className="font-normal text-neutral-400"> at </span>
+                        {session.target_company}
+                      </>
+                    )}
                   </p>
                   <p className="mt-0.5 text-xs text-neutral-500">
                     {new Date(session.started_at).toLocaleDateString(undefined, {

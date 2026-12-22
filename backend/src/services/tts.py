@@ -10,6 +10,7 @@ import re
 from typing import AsyncGenerator, AsyncIterator
 from urllib.parse import urlencode
 
+import httpx
 import soundfile as sf
 import websockets
 from sarvamai import SarvamAI
@@ -31,7 +32,7 @@ def text_to_speech_bytes(
 
     response = client.text_to_speech.convert(
         text=text,
-        target_language_code=target_language_code,
+        language_code=target_language_code,
         model=model,
         speaker=speaker,
     )
@@ -343,18 +344,72 @@ async def tts_stream_sentences(
 
 _tts_log = logging.getLogger("bodhi.tts.linear16")
 
-# Standard WAV header is 44 bytes; some encoders use extended headers.
-_WAV_HEADER_SIZE = 44
+
+class TTSError(Exception):
+    """The provider refused or dropped the request (no credits, outage, timeout)."""
 
 
-def _strip_wav_header(wav_bytes: bytes) -> bytes:
-    """Strip a WAV/RIFF header to extract raw PCM samples (robust to extended headers)."""
-    data_marker = wav_bytes.find(b"data")
-    if data_marker >= 0 and data_marker + 8 <= len(wav_bytes):
-        return wav_bytes[data_marker + 8:]
-    if len(wav_bytes) > _WAV_HEADER_SIZE:
-        return wav_bytes[_WAV_HEADER_SIZE:]
-    return wav_bytes
+class DeepgramTTSStream:
+    """Same interface as SarvamTTSStream, over Deepgram's streaming HTTP API.
+
+    The backup voice: the live interview already needs a Deepgram key to listen.
+    English only.
+    """
+
+    def __init__(self, api_key: str, *, voice: str, sample_rate: int = 24000) -> None:
+        self.voice = voice
+        self.sample_rate = sample_rate
+        self._http = httpx.AsyncClient(
+            headers={"Authorization": f"Token {api_key}"},
+            timeout=httpx.Timeout(20, connect=4),
+            transport=httpx.AsyncHTTPTransport(retries=2),  # connection failures only
+        )
+
+    async def close(self) -> None:
+        await self._http.aclose()
+
+    async def _fetch(self, text: str, out: asyncio.Queue, retry: bool = True) -> None:
+        """Queue one sentence's audio, then None, or the error that stopped it."""
+        params = {
+            "model": self.voice, "encoding": "linear16", "container": "none",
+            "sample_rate": self.sample_rate,
+        }
+        started = False
+        try:
+            async with self._http.stream(
+                "POST", "https://api.deepgram.com/v1/speak", params=params, json={"text": text}
+            ) as response:
+                if response.status_code != 200:
+                    detail = (await response.aread())[:200]
+                    raise TTSError(f"Deepgram {response.status_code}: {detail!r}")
+                async for chunk in response.aiter_bytes():
+                    started = True
+                    out.put_nowait(chunk)
+            out.put_nowait(None)
+        except TTSError as exc:
+            out.put_nowait(exc)
+        except httpx.HTTPError as exc:
+            if retry and not started:  # once heard, starting over would repeat words
+                return await self._fetch(text, out, retry=False)
+            out.put_nowait(TTSError(f"Deepgram: {type(exc).__name__}"))
+
+    async def stream_tts(self, text_chunks: AsyncIterator[str]) -> AsyncGenerator[bytes, None]:
+        # Audio arrives at about the speed it plays, plus a second of startup per
+        # request, so one sentence at a time leaves gaps. Fetch them all at once.
+        # ponytail: unbounded; replies are a few sentences. Cap if they grow.
+        sentences: list[tuple[asyncio.Queue, asyncio.Task]] = []
+        try:
+            async for text in text_chunks:
+                queue: asyncio.Queue = asyncio.Queue()
+                sentences.append((queue, asyncio.create_task(self._fetch(text, queue))))
+            for queue, _ in sentences:
+                while (item := await queue.get()) is not None:
+                    if isinstance(item, TTSError):
+                        raise item
+                    yield item
+        finally:
+            for _, task in sentences:
+                task.cancel()
 
 
 class SarvamTTSStream:
@@ -390,7 +445,7 @@ class SarvamTTSStream:
         self.sample_rate = (
             sample_rate
             if sample_rate is not None
-            else int(os.getenv("SARVAM_TTS_SAMPLE_RATE", "22050"))
+            else int(os.getenv("SARVAM_TTS_SAMPLE_RATE", "24000"))
         )
         self.ws: "websockets.ClientConnection | None" = None
         self.lock = asyncio.Lock()
@@ -429,9 +484,10 @@ class SarvamTTSStream:
             config = {
                 "type": "config",
                 "data": {
-                    "target_language_code": self.language,
+                    "language_code": self.language,
                     "speaker": self.voice,
                     "output_audio_codec": "linear16",
+                    "speech_sample_rate": self.sample_rate,
                 },
             }
             await self.ws.send(json.dumps(config))
@@ -460,7 +516,10 @@ class SarvamTTSStream:
     ) -> AsyncGenerator[bytes, None]:
         """Feed sentences from *text_chunks* into the persistent TTS WebSocket and
         yield raw PCM-16 audio (no WAV header) as it arrives."""
-        await self.connect()
+        try:
+            await self.connect()
+        except Exception as exc:  # noqa: BLE001 — refused handshake, DNS, no key
+            raise TTSError(f"Sarvam: could not connect ({exc})") from exc
         ws = self.ws
         if not ws:
             raise RuntimeError("TTS WebSocket is not connected.")
@@ -492,10 +551,12 @@ class SarvamTTSStream:
                 text_done.set()
 
         send_task = asyncio.create_task(_send_text())
+        finished = False
 
         try:
             while True:
                 if text_done.is_set() and finals_received >= flush_count:
+                    finished = True
                     break
                 try:
                     message = await asyncio.wait_for(ws.recv(), timeout=15.0)
@@ -504,8 +565,7 @@ class SarvamTTSStream:
                         try:
                             message = await asyncio.wait_for(ws.recv(), timeout=5.0)
                         except asyncio.TimeoutError:
-                            _tts_log.warning("TTS timed out after text done")
-                            break
+                            raise TTSError("Sarvam: timed out") from None
                     else:
                         continue
 
@@ -537,20 +597,19 @@ class SarvamTTSStream:
                     _tts_log.debug("TTS segment complete (completion %d/%d)", finals_received, flush_count)
                 elif msg_type == "error":
                     err = data.get("data", {}).get("message", str(data))
-                    _tts_log.error("TTS error: %s", err)
-                    break
+                    raise TTSError(f"Sarvam: {err}")
 
         except websockets.exceptions.ConnectionClosed as exc:
-            _tts_log.warning("TTS WS closed: %s", exc)
-        except asyncio.CancelledError:
+            raise TTSError(f"Sarvam: connection closed ({exc})") from exc
+        except TTSError:
             raise
         except Exception as exc:  # noqa: BLE001
-            _tts_log.error("TTS connection error: %s", exc)
-            raise
+            raise TTSError(f"Sarvam: {exc}") from exc
         finally:
             send_task.cancel()
-            try:
-                await send_task
-            except asyncio.CancelledError:
-                pass
+            await asyncio.wait({send_task})
+            if not finished:
+                # Audio for this text may still be queued upstream; on a reused
+                # socket it would play at the start of the next reply.
+                await self.close()
 

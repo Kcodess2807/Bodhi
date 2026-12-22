@@ -7,7 +7,6 @@ import {
   Search,
   Check,
   Mic,
-  Play,
   BarChart3
 } from "lucide-react";
 
