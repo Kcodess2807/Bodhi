@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import os
+import asyncio
 import logging
+import os
 
 import jwt
-from typing import Union
 from fastapi import Depends, HTTPException, Request, WebSocket
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPBearer
 
 logger = logging.getLogger("bodhi.auth")
 
@@ -92,7 +92,10 @@ async def verify_clerk_token(
         return {}
 
     try:
-        signing_key = _get_jwks_client().get_signing_key_from_jwt(token)
+        # Fetches Clerk's keys over HTTP on a cache miss; keep it off the event loop.
+        signing_key = await asyncio.to_thread(
+            _get_jwks_client().get_signing_key_from_jwt, token
+        )
         payload = jwt.decode(
             token,
             signing_key.key,
@@ -103,9 +106,23 @@ async def verify_clerk_token(
         return payload
     except jwt.ExpiredSignatureError:
         raise HTTPException(status_code=401, detail="Token expired")
-    except jwt.InvalidTokenError as e:
+    except jwt.PyJWKClientConnectionError:
+        logger.error("Could not reach Clerk to fetch signing keys")
+        raise HTTPException(status_code=503, detail="Sign-in service unavailable")
+    except jwt.PyJWTError as e:
         logger.warning("Invalid JWT: %s", e)
         raise HTTPException(status_code=401, detail="Invalid token")
+
+
+def owns(owner: str | None, user_id: str) -> bool:
+    """Whether `user_id` owns a record. Ownerless rows belong to local dev only."""
+    return owner == user_id or (not owner and user_id == "anonymous")
+
+
+def can_edit_shared(contributor: str | None, user_id: str) -> bool:
+    """Shared entries are editable by whoever added them, and by admins."""
+    admins = {a.strip() for a in os.getenv("BODHI_ADMIN_USER_IDS", "").split(",") if a.strip()}
+    return user_id in admins or owns(contributor, user_id)
 
 
 def require_auth(

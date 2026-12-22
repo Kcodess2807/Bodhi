@@ -3,7 +3,7 @@
 PHASE_INSTRUCTIONS: dict[str, str] = {
     "intro": (
         "You are in the INTRODUCTION phase.\n"
-        "1. Greet the candidate warmly by name. Introduce yourself as Bodhi, "
+        "1. Greet the candidate warmly by name. Introduce yourself as {bot_name}, "
         "the interviewer for {target_company}.\n"
         "2. Confirm the role: {target_role}.\n"
         "3. Ask the candidate to introduce themselves — their background, "
@@ -72,6 +72,18 @@ PHASE_INSTRUCTIONS: dict[str, str] = {
         "When finished, call end_interview with a final summary."
     ),
 }
+
+DEMO_RULES = """
+SINGLE-PHASE PRACTICE:
+- This session covers ONLY the current phase. Never call transition_phase.
+- When you have enough signal, or reach the max question count, call end_interview.
+"""
+
+CLOSING_RULES = """
+THE INTERVIEW IS OVER. Do not ask anything else and do not call any tool.
+Thank the candidate, mention one strength and one thing to work on, and say
+their report is being prepared. Two or three short sentences.
+"""
 
 # ── Probing rules appended to every prompt ───────────────────────────────────
 
@@ -204,8 +216,10 @@ def build_resume_based_prompt(
         "executive": "Focus on org design, stakeholder management, and strategic vision.",
     }.get(seniority, "Balance technical depth with delivery ownership.")
 
+    persona = PERSONA_CONFIG.get(interviewer_persona, PERSONA_CONFIG["bodhi"])
     phase_instructions = PHASE_INSTRUCTIONS.get(current_phase, "")
     phase_instructions = phase_instructions.format(
+        bot_name=persona["name"],
         target_company="the company",
         target_role=domain,
         difficulty_level=difficulty_level,
@@ -226,7 +240,6 @@ def build_resume_based_prompt(
             f"Do NOT move to a new question until you have probed this.\n"
         )
 
-    persona = PERSONA_CONFIG.get(interviewer_persona, PERSONA_CONFIG["bodhi"])
     return f"""\
 You are **{persona['name']}**, {persona['description']}. You conduct a realistic mock interview.
 
@@ -312,8 +325,10 @@ def build_jd_targeted_prompt(
     }
     interview_style = style_map.get(seniority, "Technical depth + delivery ownership.")
 
+    persona = PERSONA_CONFIG.get(interviewer_persona, PERSONA_CONFIG["bodhi"])
     phase_instructions = PHASE_INSTRUCTIONS.get(current_phase, "")
     phase_instructions = phase_instructions.format(
+        bot_name=persona["name"],
         target_company="the company in the JD",
         target_role=domain,
         difficulty_level=difficulty_level,
@@ -336,7 +351,6 @@ def build_jd_targeted_prompt(
             f"Do NOT move to a new question until you have probed this.\n"
         )
 
-    persona = PERSONA_CONFIG.get(interviewer_persona, PERSONA_CONFIG["bodhi"])
     return f"""\
 You are **{persona['name']}**, {persona['description']}. You conduct a realistic mock interview.
 
@@ -408,8 +422,10 @@ def build_system_prompt(
     max_questions: int = 7,
 ) -> str:
     """Assemble the full system prompt from current interview state."""
+    persona = PERSONA_CONFIG.get(interviewer_persona, PERSONA_CONFIG["bodhi"])
     phase_instructions = PHASE_INSTRUCTIONS.get(current_phase, "")
     phase_instructions = phase_instructions.format(
+        bot_name=persona["name"],
         target_company=target_company,
         target_role=target_role,
         difficulty_level=difficulty_level,
@@ -452,7 +468,6 @@ def build_system_prompt(
             f"Do NOT move to a new question until you have probed this.\n"
         )
 
-    persona = PERSONA_CONFIG.get(interviewer_persona, PERSONA_CONFIG["bodhi"])
 
     return INTERVIEWER_BASE.format(
         bot_name=persona['name'],

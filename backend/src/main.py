@@ -153,7 +153,7 @@ def main() -> None:
     storage = _init_storage()
     cache = _init_cache()
 
-    llm = create_llm(api_key=google_key, model="gemini-3.1-flash-lite-preview")
+    llm = create_llm(api_key=google_key, model="gemini-3.1-flash-lite")
     graph = build_interview_graph(llm)
 
     session_id = uuid.uuid4().hex[:12]

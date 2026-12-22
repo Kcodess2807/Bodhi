@@ -6,19 +6,11 @@ and are injected into endpoint functions via Depends().
 
 from __future__ import annotations
 
-from fastapi import Depends, Request
-
-from src.cache import BodhiCache
-from src.storage import BodhiStorage
-from src.api.auth import require_auth, get_current_user_id  # noqa: F401
-
-
-from typing import Union
 from fastapi import Depends, Request, WebSocket
 
+from src.api.auth import require_auth  # noqa: F401 — re-exported for routers
 from src.cache import BodhiCache
 from src.storage import BodhiStorage
-from src.api.auth import require_auth, get_current_user_id  # noqa: F401
 
 
 def _get_conn(request: Request = None, websocket: WebSocket = None):

@@ -67,6 +67,8 @@ class InterviewState(TypedDict, total=False):
     phase_memories: dict          # {phase: compacted_memory_dict} from completed phases
     phase_question_count: int     # questions asked in current phase so far
     phase_start_time: str         # ISO timestamp when current phase started
+    phase_start_index: int        # index into messages where the current phase began
+    compact_phase: dict           # {phase, start} set for one step after a transition, else {}
     pending_probe: str            # if set, bot MUST ask this follow-up before next question
     answer_scores: list           # [{phase, question_num, accuracy, depth, communication, confidence, feedback}, ...]
     

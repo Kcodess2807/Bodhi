@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException
 
+from src.api.auth import can_edit_shared
 from src.api.deps import get_storage, require_auth
 from src.api.models import RoleCreate, RoleResponse, RoleUpdate
 from src.storage import BodhiStorage
@@ -12,7 +13,7 @@ router = APIRouter(prefix="/api/roles", tags=["roles"])
 
 
 @router.post("", response_model=RoleResponse, status_code=201)
-async def create_role(
+def create_role(
     body: RoleCreate,
     storage: BodhiStorage = Depends(get_storage),
     user_id: str = Depends(require_auth),
@@ -23,6 +24,7 @@ async def create_role(
             description=body.description,
             focus_areas=body.focus_areas,
             typical_topics=body.typical_topics,
+            contributed_by=user_id,
         )
         return row
     except Exception as e:
@@ -32,12 +34,12 @@ async def create_role(
 
 
 @router.get("", response_model=list[RoleResponse])
-async def list_roles(storage: BodhiStorage = Depends(get_storage)):
+def list_roles(storage: BodhiStorage = Depends(get_storage)):
     return storage.list_roles()
 
 
 @router.get("/{role_name}", response_model=RoleResponse)
-async def get_role(
+def get_role(
     role_name: str,
     storage: BodhiStorage = Depends(get_storage),
 ):
@@ -48,12 +50,15 @@ async def get_role(
 
 
 @router.put("/{role_name}", response_model=RoleResponse)
-async def update_role(
+def update_role(
     role_name: str,
     body: RoleUpdate,
     storage: BodhiStorage = Depends(get_storage),
     user_id: str = Depends(require_auth),
 ):
+    existing = storage.get_role(role_name)
+    if existing and not can_edit_shared(existing.get("contributed_by"), user_id):
+        raise HTTPException(403, "Only the person who added this role can change it")
     row = storage.update_role(role_name, **body.model_dump(exclude_unset=True))
     if not row:
         raise HTTPException(404, f"Role '{role_name}' not found")
@@ -61,11 +66,14 @@ async def update_role(
 
 
 @router.delete("/{role_name}", status_code=204)
-async def delete_role(
+def delete_role(
     role_name: str,
     storage: BodhiStorage = Depends(get_storage),
     user_id: str = Depends(require_auth),
 ):
+    existing = storage.get_role(role_name)
+    if existing and not can_edit_shared(existing.get("contributed_by"), user_id):
+        raise HTTPException(403, "Only the person who added this role can change it")
     deleted = storage.delete_role(role_name)
     if not deleted:
         raise HTTPException(404, f"Role '{role_name}' not found")

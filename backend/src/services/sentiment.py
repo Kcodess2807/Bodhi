@@ -16,8 +16,10 @@ from dataclasses import asdict, dataclass
 # ── Word / phrase lists ───────────────────────────────────────────────────────
 
 _FILLER_WORDS: frozenset[str] = frozenset({
-    "um", "uh", "hmm", "err", "ah", "like", "basically", "literally",
-    "actually", "honestly", "obviously", "right", "so", "okay", "well",
+    # "like", "so", "right" and "well" are left out: in technical answers they
+    # are nearly always ordinary words, and counting them inflated the rate.
+    "um", "uh", "umm", "uhh", "hmm", "err", "ah", "basically", "literally",
+    "actually", "honestly", "obviously",
 })
 
 _HEDGE_PHRASES: tuple[str, ...] = (

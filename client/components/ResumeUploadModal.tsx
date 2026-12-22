@@ -1,133 +1,85 @@
-"use client";
+"use client"
 
-import { useAuth } from "@clerk/nextjs";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react"
+import { useAuth } from "@clerk/nextjs"
+import { usePathname } from "next/navigation"
+import { PrimaryButton } from "@/components/ui/primary-button"
+import { StatusMessage } from "@/components/ui/status-message"
+import { errorMessage, getCurrentUserStatus, uploadResume } from "@/lib/api"
 
-import { getCurrentUserStatus, uploadResume, type CandidateProfile } from "../lib/api";
+const SKIPPED = "bodhi_skip_resume"
 
+/** Offers a resume upload once after sign-in. Never appears over an interview. */
 export default function ResumeUploadModal() {
-  const { isSignedIn, getToken } = useAuth();
-  const [checking, setChecking] = useState(false);
-  const [open, setOpen] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState("");
-  const [file, setFile] = useState<File | null>(null);
-
-  const helpText = useMemo(
-    () =>
-      "Upload your resume to personalize your interview experience. We'll tailor the questions based on your background and skills. You can also skip this and add it later from your profile.",
-    []
-  );
+  const { isSignedIn } = useAuth()
+  const pathname = usePathname()
+  const dialog = useRef<HTMLDialogElement>(null)
+  const [uploading, setUploading] = useState(false)
+  const [error, setError] = useState("")
+  const allowed = isSignedIn && !pathname.startsWith("/interview") && !pathname.startsWith("/report")
 
   useEffect(() => {
-    let alive = true;
-    if (!isSignedIn) {
-      setOpen(false);
-      return;
-    }
-
-    if (localStorage.getItem("bodhi_skip_resume") === "true") {
-      setOpen(false);
-      return;
-    }
-
-    const checkStatus = async () => {
-      setChecking(true);
-      try {
-        const token = await getToken();
-        const status = await getCurrentUserStatus(token ?? undefined);
-        if (!alive) return;
-        // Only show modal when we get a confirmed has_resume: false
-        // Never block the user due to API errors or timeouts
-        setOpen(status.has_resume === false);
-      } catch {
-        // On error (network, auth not ready, etc.) silently skip — do not block the user
-        if (alive) setOpen(false);
-      } finally {
-        if (alive) setChecking(false);
-      }
-    };
-
-    void checkStatus();
+    const el = dialog.current
+    if (!allowed || localStorage.getItem(SKIPPED)) return
+    let current = true
+    getCurrentUserStatus()
+      .then((status) => {
+        if (current && !status.has_resume) el?.showModal()
+      })
+      .catch(() => {}) // only an offer; not worth an error
     return () => {
-      alive = false;
-    };
-  }, [isSignedIn]);
-
-  const handleSkip = () => {
-    localStorage.setItem("bodhi_skip_resume", "true");
-    setOpen(false);
-  };
-
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!file) {
-      setError("Please select a PDF or DOCX file.");
-      return;
+      current = false
+      el?.close()
     }
+  }, [allowed])
 
-    setUploading(true);
-    setError("");
+  const submit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const file = new FormData(event.currentTarget).get("file") as File
+    setUploading(true)
+    setError("")
     try {
-      const token = await getToken();
-      const response = await uploadResume(file, token ?? undefined);
-      if (response?.profile) {
-        setOpen(false);
-      }
+      await uploadResume(file)
+      dialog.current?.close()
     } catch (err) {
-      setError(String(err));
+      setError(errorMessage(err))
     } finally {
-      setUploading(false);
+      setUploading(false)
     }
-  };
-
-  if (!open) return null;
+  }
 
   return (
-    <div className="fixed inset-0 z-60 flex items-center justify-center bg-black/70 p-4">
-      <div className="w-full max-w-lg rounded-xl border border-white/10 bg-(--card) p-6 shadow-2xl">
-        <h2 className="text-xl font-semibold">Upload your resume to continue</h2>
-        <p className="mt-2 text-sm text-zinc-400">{helpText}</p>
-
-        {error && (
-          <div className="mt-4 rounded border border-red-800 bg-red-900/30 px-4 py-3 text-sm text-red-300">
-            {error}
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="mt-5 space-y-4">
-          <div>
-            <label className="block text-sm font-medium mb-2">
-              Resume File (PDF or DOCX)
-            </label>
-            <input
-              type="file"
-              accept=".pdf,.docx"
-              disabled={uploading}
-              onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-              className="w-full rounded border border-(--border) bg-(--background) px-3 py-2 text-sm file:mr-4 file:rounded file:border-0 file:bg-white file:px-3 file:py-1 file:text-xs file:font-medium file:text-black hover:file:bg-zinc-200"
-            />
-          </div>
-
-          <div className="flex gap-3">
-            <button
-              type="submit"
-              disabled={uploading || checking}
-              className="w-full rounded border border-white bg-white text-black py-2.5 text-sm font-medium transition hover:bg-zinc-200 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {uploading ? "Uploading..." : "Upload Resume"}
-            </button>
-            <button
-              type="button"
-              onClick={handleSkip}
-              disabled={uploading || checking}
-              className="w-full rounded border border-white/20 bg-transparent py-2.5 text-sm font-medium text-white transition hover:bg-white/10 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              Skip For Now
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
+    <dialog
+      ref={dialog} aria-labelledby="resume-title" onCancel={() => localStorage.setItem(SKIPPED, "true")}
+      className="m-auto w-[min(30rem,calc(100vw-2rem))] rounded-2xl bg-white p-6 text-[#37322F] shadow-2xl backdrop:bg-[#37322F]/40 backdrop:backdrop-blur-sm"
+    >
+      <h2 id="resume-title" className="font-serif text-3xl">Add your resume</h2>
+      <p className="mt-2 text-sm leading-relaxed text-[#37322F]/75">
+        Bodhi can then ask about your own experience. You can also add it later from the interview setup page.
+      </p>
+      <form onSubmit={submit} className="mt-5 space-y-5">
+        {error && <StatusMessage message={error} type="error" />}
+        <label className="block text-sm font-medium">
+          PDF or DOCX, up to 10 MB
+          <input
+            type="file" name="file" accept=".pdf,.docx" required disabled={uploading}
+            className="mt-2 block w-full rounded-xl border-2 border-[#37322F]/[0.12] p-3 text-sm file:mr-4 file:rounded-full file:border-0 file:bg-[#37322F] file:px-4 file:py-1.5 file:text-xs file:font-semibold file:text-white"
+          />
+        </label>
+        <div className="flex justify-end gap-2">
+          <button
+            type="button" disabled={uploading}
+            onClick={() => {
+              localStorage.setItem(SKIPPED, "true")
+              dialog.current?.close()
+            }}
+            className="h-12 rounded-xl px-5 text-sm font-medium hover:bg-[#37322F]/5"
+          >
+            Not now
+          </button>
+          <PrimaryButton type="submit" loading={uploading}>{uploading ? "Reading…" : "Upload"}</PrimaryButton>
+        </div>
+      </form>
+    </dialog>
+  )
 }

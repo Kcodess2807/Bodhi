@@ -7,6 +7,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from src.api.limits import MAX_EDITOR_CHARS, MAX_JD_CHARS
+
 
 # ── Roles ─────────────────────────────────────────────────────────
 
@@ -108,14 +110,16 @@ class TopicsResponse(BaseModel):
 # ── Interviews ────────────────────────────────────────────────────
 
 class InterviewStartRequest(BaseModel):
-    candidate_name: str = "Candidate"
-    company: str = "General"
-    role: str = "Software Engineer"
-    experience_level: str = "Mid-Level"
-    jd_text: str = ""  # Optional job description text for curriculum customization
+    candidate_name: str = Field("Candidate", max_length=120)
+    company: str = Field("General", max_length=120)
+    role: str = Field("Software Engineer", max_length=120)
+    experience_level: str = Field("Mid-Level", max_length=40)
+    jd_text: str = Field("", max_length=MAX_JD_CHARS)
     mode: Literal["standard", "option_a", "option_b", "mode_a", "mode_b"] = "standard"
     user_id: str | None = None   # required for option_a and option_b
     interviewer_persona: Literal["bodhi", "riya"] = "bodhi"
+    # Practise one phase only; company, role and mode are then ignored.
+    demo_phase: Literal["intro", "technical", "behavioral", "dsa", "project"] | None = None
 
 
 class InterviewStartResponse(BaseModel):
@@ -129,7 +133,7 @@ class InterviewPrepareResponse(BaseModel):
 
 
 class MessageRequest(BaseModel):
-    text: str
+    text: str = Field(max_length=MAX_EDITOR_CHARS)
 
 
 class MessageResponse(BaseModel):
@@ -162,7 +166,7 @@ class STTResponse(BaseModel):
 
 
 class TTSRequest(BaseModel):
-    text: str
+    text: str = Field(max_length=2_500)
     target_language_code: str = "hi-IN"
     speaker: str = "shubh"
 

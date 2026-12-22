@@ -1,11 +1,59 @@
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? "";
 
+declare global {
+  interface Window {
+    Clerk?: { session?: { getToken(): Promise<string | null> } | null };
+  }
+}
+
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+/** The message to show a person for any thrown value. */
+export const errorMessage = (err: unknown) =>
+  err instanceof Error ? err.message : "Something went wrong. Please try again.";
+
+/** Build a WebSocket URL. Browsers can't set headers on one, so the token goes
+ *  in the query string. */
+export function socketUrl(path: string, token: string | null) {
+  const base = (BASE || "http://localhost:8000").replace(/^http/, "ws");
+  return `${base}${path}${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+}
+
+async function toApiError(res: Response): Promise<ApiError> {
+  if (res.status === 401) return new ApiError(401, "Your session has expired. Sign in again.");
+  if (res.status === 429) return new ApiError(429, "Too many requests. Wait a minute and try again.");
+  const body = await res.json().catch(() => null);
+  // `detail` is a string for our own errors and a list for validation errors.
+  const detail = Array.isArray(body?.detail)
+    ? body.detail.map((d: { loc: string[]; msg: string }) => `${d.loc.at(-1)}: ${d.msg}`).join(". ")
+    : body?.detail;
+  return new ApiError(res.status, detail || "The server had a problem. Please try again.");
+}
+
+async function send(path: string, init?: RequestInit, authToken?: string): Promise<Response> {
+  const headers = authToken
+    ? new Headers({ ...init?.headers, Authorization: `Bearer ${authToken}` })
+    : await getAuthHeaders(init?.headers);
+  let res: Response;
+  try {
+    res = await fetch(`${BASE}${path}`, { ...init, headers });
+  } catch {
+    throw new ApiError(0, "Can't reach the server. Check your connection and try again.");
+  }
+  if (!res.ok) throw await toApiError(res);
+  return res;
+}
+
 export async function getAuthHeaders(initHeaders?: HeadersInit): Promise<Headers> {
   const headers = new Headers(initHeaders);
   if (typeof window !== "undefined") {
     try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const token = await (window as any).Clerk?.session?.getToken();
+      const token = await window.Clerk?.session?.getToken();
       if (token) {
         headers.set("Authorization", `Bearer ${token}`);
       }
@@ -21,15 +69,7 @@ async function request<T>(
   init?: RequestInit,
   authToken?: string
 ): Promise<T> {
-  const headers = authToken
-    ? new Headers({ ...init?.headers, Authorization: `Bearer ${authToken}` })
-    : await getAuthHeaders(init?.headers);
-
-  const res = await fetch(`${BASE}${path}`, { ...init, headers });
-  if (!res.ok) {
-    const text = await res.text().catch(() => res.statusText);
-    throw new Error(`${res.status}: ${text}`);
-  }
+  const res = await send(path, init, authToken);
   if (res.status === 204) return undefined as unknown as T;
   return res.json();
 }
@@ -81,26 +121,29 @@ export interface UserProfileResponse {
 export const getUserProfile = (authToken?: string) =>
   request<UserProfileResponse>("/api/users/me/profile", undefined, authToken);
 
-export const downloadResumeBlob = async (authToken?: string) => {
-  const headers: Record<string, string> = {};
-  if (authToken) headers["Authorization"] = `Bearer ${authToken}`;
+export const updateUserName = (full_name: string) => putJson("/api/users/me/name", { full_name });
 
-  const res = await fetch("/api/users/me/resume/download", { headers });
-  if (!res.ok) throw new Error("Failed to download resume");
-  
-  const blob = await res.blob();
-  
-  let filename = "resume.pdf";
-  const disposition = res.headers.get("Content-Disposition");
-  if (disposition && disposition.indexOf("filename=") !== -1) {
-    const filenameMatch = disposition.match(/filename="?([^"]+)"?/);
-    if (filenameMatch && filenameMatch.length === 2) {
-      filename = filenameMatch[1];
-    }
-  }
+export const updateUserExperience = (experience_level: string) =>
+  putJson("/api/users/me/experience", { experience_level });
 
-  return { blob, filename };
-};
+const putJson = (path: string, body: unknown) =>
+  request<void>(path, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export const downloadResume = async (filename: string | null) =>
+  saveBlob(await (await send("/api/users/me/resume/download")).blob(), filename || "resume.pdf");
 
 // ── Roles ────────────────────────────────────────────────
 
@@ -279,18 +322,9 @@ export const getResumeProfile = (userId: string) =>
 
 // ── Interviews ───────────────────────────────────────────
 
-export interface InterviewStart {
-  session_id: string;
-  greeting_text: string;
-  greeting_audio_b64: string;
-}
-export interface MessageReply {
-  transcript: string;
-  reply_text: string;
-  reply_audio_b64: string;
-  phase: string;
-  should_end: boolean;
-}
+export const DEMO_PHASES = ["intro", "technical", "behavioral", "dsa", "project"] as const;
+export type DemoPhase = (typeof DEMO_PHASES)[number];
+
 export interface SessionState {
   session_id: string;
   phase: string;
@@ -298,11 +332,6 @@ export interface SessionState {
   phase_scores: Record<string, unknown>;
   company: string;
   role: string;
-}
-export interface SessionEnd {
-  session_id: string;
-  summary: string;
-  overall_score: number | null;
 }
 
 export interface InterviewPrepare {
@@ -314,10 +343,11 @@ export const prepareInterview = (data: {
   company?: string;
   role?: string;
   experience_level?: string;
-  mode?: "standard" | "option_a";
+  mode?: "standard" | "option_a" | "option_b";
   user_id?: string;
   jd_text?: string;
   interviewer_persona?: "bodhi" | "riya";
+  demo_phase?: DemoPhase;
 }) =>
   request<InterviewPrepare>("/api/interviews/prepare", {
     method: "POST",
@@ -325,143 +355,8 @@ export const prepareInterview = (data: {
     body: JSON.stringify(data),
   });
 
-export const startInterview = (data: {
-  candidate_name?: string;
-  company?: string;
-  role?: string;
-  experience_level?: string;
-  mode?: "standard" | "option_a";
-  user_id?: string;
-  jd_text?: string;
-}) =>
-  request<InterviewStart>("/api/interviews", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
-
-export const sendMessage = (sessionId: string, text: string) =>
-  request<MessageReply>(`/api/interviews/${sessionId}/message`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ text }),
-  });
-
-export const sendAudio = (sessionId: string, blob: Blob, filename = "audio.webm") => {
-  const form = new FormData();
-  form.append("file", blob, filename);
-  return request<MessageReply>(`/api/interviews/${sessionId}/audio`, {
-    method: "POST",
-    body: form,
-  });
-};
-
-export const getSession = (sessionId: string) =>
-  request<SessionState>(`/api/interviews/${sessionId}`);
-
 export const endInterview = (sessionId: string) =>
-  request<SessionEnd>(`/api/interviews/${sessionId}/end`, { method: "POST" });
-
-// ── Streaming endpoints ─────────────────────────────────────────
-
-/** Parsed metadata from streaming response headers. */
-export interface StreamMeta {
-  session?: string;
-  text?: string;
-  transcript?: string;
-  phase?: string;
-  shouldEnd?: boolean;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  sentiment?: Record<string, any>;
-}
-
-/** Extract X-Bodhi-* headers from a streaming response, URL-decoding values. */
-export function parseStreamHeaders(res: Response): StreamMeta {
-  const d = (key: string) => {
-    const v = res.headers.get(`X-Bodhi-${key}`);
-    return v ? decodeURIComponent(v) : undefined;
-  };
-
-  let sentiment: Record<string, unknown> | undefined;
-  const rawSentiment = d("Sentiment");
-  if (rawSentiment) {
-    try {
-      sentiment = JSON.parse(rawSentiment);
-    } catch {
-      // ignore malformed sentiment header
-    }
-  }
-
-  return {
-    session: d("Session"),
-    text: d("Text"),
-    transcript: d("Transcript"),
-    phase: d("Phase"),
-    shouldEnd: d("End") === "true",
-    sentiment,
-  };
-}
-
-/** Start interview, returning a raw streaming Response (audio/mpeg). */
-export const startInterviewStream = async (data: {
-  candidate_name?: string;
-  company?: string;
-  role?: string;
-  experience_level?: string;
-  mode?: "standard" | "option_a";
-  user_id?: string;
-  jd_text?: string;
-  interviewer_persona?: "bodhi" | "riya";
-  demo_mode?: boolean;
-  demo_phase?: string;
-}) => {
-  const headers = await getAuthHeaders({ "Content-Type": "application/json" });
-  
-  // Use demo endpoint if demo_mode is true
-  if (data.demo_mode && data.demo_phase) {
-    return fetch(`${BASE}/api/interviews/demo/${data.demo_phase}/start-stream`, {
-      method: "POST",
-      headers,
-    });
-  }
-  
-  return fetch(`${BASE}/api/interviews/start-stream`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify(data),
-  });
-};
-
-/** Send text message and receive streaming audio response. */
-export const sendMessageStream = async (sessionId: string, text: string) => {
-  const headers = await getAuthHeaders({ "Content-Type": "application/json" });
-  return fetch(`${BASE}/api/interviews/${sessionId}/message-stream`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ text }),
-  });
-};
-
-/** Send audio blob and receive streaming audio response. */
-export const sendAudioStream = async (
-  sessionId: string,
-  blob: Blob,
-  filename = "audio.webm",
-  editorContent?: string
-) => {
-  const form = new FormData();
-  form.append("file", blob, filename);
-  if (editorContent && editorContent.trim()) {
-    form.append("editor_content", editorContent);
-  }
-  const headers = await getAuthHeaders();
-  return fetch(`${BASE}/api/interviews/${sessionId}/audio-stream`, {
-    method: "POST",
-    headers,
-    body: form,
-  });
-};
-
+  request<void>(`/api/interviews/${sessionId}/end`, { method: "POST" });
 
 // ── Interview Reports ────────────────────────────────────
 
@@ -513,8 +408,7 @@ export interface InterviewReport {
     total_data_points: number;
   };
   hiring_recommendation: string;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  custom_metric_scores?: Record<string, any>;
+  custom_metric_scores?: Record<string, string>;
   session_info: {
     candidate_name: string;
     target_company: string;
@@ -526,52 +420,8 @@ export interface InterviewReport {
 export const getInterviewReport = (sessionId: string) =>
   request<InterviewReport>(`/api/interviews/${sessionId}/report`);
 
-export const downloadReportPDF = async (sessionId: string) => {
-  const headers = new Headers();
-  if (typeof window !== "undefined") {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const token = await (window as any).Clerk?.session?.getToken();
-      if (token) headers.set("Authorization", `Bearer ${token}`);
-    } catch {}
-  }
-
-  const res = await fetch(`${BASE}/api/interviews/${sessionId}/report/pdf`, {
-    method: "GET",
-    headers,
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => res.statusText);
-    throw new Error(`${res.status}: ${text}`);
-  }
-
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = `interview_report_${sessionId}.pdf`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
-};
-
-
-// ── Demo Mode ────────────────────────────────────────────
-
-/** Start a demo interview locked to a specific phase. */
-export const startDemoInterviewStream = async (phase: string) => {
-  const headers = new Headers();
-  if (typeof window !== "undefined") {
-    try {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const token = await (window as any).Clerk?.session?.getToken();
-      if (token) headers.set("Authorization", `Bearer ${token}`);
-    } catch {}
-  }
-  return fetch(`${BASE}/api/interviews/demo/${phase}/start-stream`, {
-    method: "POST",
-    headers,
-  });
-};
+export const downloadReportPDF = async (sessionId: string) =>
+  saveBlob(
+    await (await send(`/api/interviews/${sessionId}/report/pdf`)).blob(),
+    `interview_report_${sessionId}.pdf`
+  );

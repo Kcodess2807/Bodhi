@@ -10,7 +10,6 @@ os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")  # Suppress TF warnings
 os.environ.setdefault("CUDA_VISIBLE_DEVICES", "-1")  # Force CPU usage
 os.environ.setdefault("TF_ENABLE_ONEDNN_OPTS", "0")  # Disable oneDNN warnings
 
-import redis
 from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -56,36 +55,14 @@ async def lifespan(app: FastAPI):
     storage.init_tables()
     app.state.storage = storage
 
-    redis_url = os.getenv("REDIS_URL", "redis://localhost:6379")
-    try:
-        logger.info(f"Attempting to connect to Redis at: {redis_url}")
-        cache = BodhiCache(redis_url)
-        logger.info("✓ Redis connection successful and verified")
-    except redis.ConnectionError as e:
-        logger.error(f"✗ Redis connection failed: {e}")
-        logger.error(f"  Redis URL: {redis_url}")
-        logger.error(f"  Please ensure Redis server is running:")
-        logger.error(f"    - Windows: Start Redis service or run 'redis-server'")
-        logger.error(f"    - Check if port 6379 is accessible")
-        logger.error(f"    - Verify firewall settings")
-        cache = None
-    except Exception as e:
-        logger.error(f"✗ Redis initialization error: {type(e).__name__}: {e}")
-        logger.error(f"  Redis URL: {redis_url}")
-        import traceback
-        logger.error(traceback.format_exc())
-        cache = None
-    app.state.cache = cache
-
-    google_key = os.getenv("GOOGLE_API_KEY", "")
-    llm = create_llm(api_key=google_key, model="gemini-3.1-flash-lite-preview")
-    app.state.llm = llm
+    app.state.cache = BodhiCache.connect_or_local()
+    app.state.llm = llm = create_llm()
     # Durable interview state (falls back to in-memory if deps/DB unavailable).
     checkpointer = create_durable_checkpointer(db_url)
     app.state.graph = build_interview_graph(llm, checkpointer=checkpointer)
     app.state.sarvam_key = os.getenv("SARVAM_API_KEY", "")
     app.state.deepgram_key = os.getenv("DEEPGRAM_API_KEY", "")
-    app.state.tts_sample_rate = int(os.getenv("SARVAM_TTS_SAMPLE_RATE", "22050"))
+    app.state.tts_sample_rate = int(os.getenv("SARVAM_TTS_SAMPLE_RATE", "24000"))
 
     # ── Initialize Proctoring CV Models ──────────────────────────────────────
     # Each model loads independently so one failure (e.g. emotion model download)
@@ -201,6 +178,7 @@ setup_rate_limiting(app)
 from src.api.roles import router as roles_router
 from src.api.companies import router as companies_router
 from src.api.documents import router as documents_router
+from src.api.interview_ws import router as interview_ws_router
 from src.api.interviews import router as interviews_router
 from src.api.audio import router as audio_router
 from src.api.proctoring import router as proctoring_router
@@ -210,6 +188,7 @@ from src.api.users import router as users_router
 app.include_router(roles_router)
 app.include_router(companies_router)
 app.include_router(documents_router)
+app.include_router(interview_ws_router)
 app.include_router(interviews_router)
 app.include_router(audio_router)
 app.include_router(proctoring_router)

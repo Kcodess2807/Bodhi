@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-import asyncio
 import base64
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 
 from src.api.concurrency import STT_TIMEOUT_SEC, TTS_TIMEOUT_SEC, run_blocking
-from src.api.deps import get_sarvam_key
+from src.api.deps import get_sarvam_key, require_auth
 from src.api.limits import MAX_AUDIO_BYTES, MIN_AUDIO_BYTES, enforce_max_bytes
 from src.api.models import STTResponse, TTSRequest, TTSResponse
 
-router = APIRouter(prefix="/api/audio", tags=["audio"])
+router = APIRouter(
+    prefix="/api/audio", tags=["audio"], dependencies=[Depends(require_auth)]
+)
 
 
 @router.post("/stt", response_model=STTResponse)

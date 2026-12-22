@@ -7,7 +7,7 @@ import asyncio
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel
 
-from src.api.auth import get_current_user_id
+from src.api.auth import owns, require_auth
 from src.api.deps import get_llm, get_storage
 from src.api.limits import (
     MAX_JD_CHARS,
@@ -41,7 +41,7 @@ async def upload_resume(
     file: UploadFile = File(...),
     storage: BodhiStorage = Depends(get_storage),
     llm=Depends(get_llm),
-    clerk_user_id: str | None = Depends(get_current_user_id),
+    clerk_user_id: str = Depends(require_auth),
 ):
     """Upload a PDF or DOCX resume. Extracts text, parses it with the LLM into a
     structured profile, and stores the result. Returns the new user_id."""
@@ -102,16 +102,14 @@ async def upload_resume(
 async def get_resume_profile(
     user_id: str,
     storage: BodhiStorage = Depends(get_storage),
-    clerk_user_id: str | None = Depends(get_current_user_id),
+    clerk_user_id: str = Depends(require_auth),
 ):
     """Retrieve a stored candidate profile by user_id (owner only)."""
     row = storage.get_user_profile(user_id)
     if not row:
         raise HTTPException(404, f"Profile '{user_id}' not found")
     # Enforce ownership: only the owning Clerk user may read the profile.
-    # Profiles without a recorded owner (local/dev) are left accessible.
-    owner = row.get("clerk_user_id")
-    if owner not in (None, "", clerk_user_id):
+    if not owns(row.get("clerk_user_id"), clerk_user_id):
         raise HTTPException(404, f"Profile '{user_id}' not found")
     return ProfileResponse(
         user_id=row["user_id"],
@@ -138,7 +136,7 @@ async def ats_match(
     body: AtsMatchRequest,
     storage: BodhiStorage = Depends(get_storage),
     llm=Depends(get_llm),
-    clerk_user_id: str | None = Depends(get_current_user_id),
+    clerk_user_id: str = Depends(require_auth),
 ):
     """Score a stored candidate profile against a job description (owner only).
 
@@ -149,11 +147,10 @@ async def ats_match(
     if len(body.jd_text) > MAX_JD_CHARS:
         raise HTTPException(413, f"Job description too long (max {MAX_JD_CHARS} characters)")
 
-    row = storage.get_user_profile(user_id)
+    row = await asyncio.to_thread(storage.get_user_profile, user_id)
     if not row:
         raise HTTPException(404, f"Profile '{user_id}' not found")
-    owner = row.get("clerk_user_id")
-    if owner not in (None, "", clerk_user_id):
+    if not owns(row.get("clerk_user_id"), clerk_user_id):
         raise HTTPException(404, f"Profile '{user_id}' not found")
 
     profile = row.get("professional_summary") or {}

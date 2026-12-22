@@ -7,7 +7,6 @@ and granular answer scores at the end of a session.
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 log = logging.getLogger("bodhi.report")
 
@@ -66,6 +65,8 @@ def generate_report(
 
     # ── Per-phase breakdown ───────────────────────────────────────
     scored_phases = [p for p in ("technical", "behavioral", "dsa", "project") if p in phase_scores]
+    if not scored_phases and "intro" in phase_scores:
+        scored_phases = ["intro"]  # an intro-only practice session
 
     for phase in scored_phases:
         ps = phase_scores.get(phase, {})
@@ -104,7 +105,7 @@ def generate_report(
     # ── Overall score ─────────────────────────────────────────────
     overall_avg = total_composite / total_questions if total_questions else 0
     overall_pct = _to_pct(overall_avg)
-    overall_grade = _to_grade(overall_pct)
+    overall_grade = _to_grade(overall_pct) if total_questions else "N/A"
 
     # ── Cross-section insights ────────────────────────────────────
     cross_insights = _build_cross_insights(phase_memories, answer_scores)
@@ -116,17 +117,24 @@ def generate_report(
     behavioral_summary = _build_behavioral_summary(sentiment_data or [])
 
     # ── Hiring recommendation ─────────────────────────────────────
-    recommendation = _hiring_recommendation(overall_pct, phase_breakdown, proctoring_summary)
+    recommendation = (
+        _hiring_recommendation(overall_pct, phase_breakdown, proctoring_summary)
+        if total_questions
+        else "The interview ended before any answer was scored, so there is no assessment."
+    )
 
     # ── Agentic generation for qualitative fields ──────────────────
-    from src.agents.report_agent import generate_agentic_report_summary
-    agentic_data = generate_agentic_report_summary(
-        transcript_text=transcript_text,
-        sentiment_summary=behavioral_summary,
-        proctoring_summary=proctoring_summary,
-        phase_scores=phase_scores,
-        custom_metrics=custom_metrics or [],
-    )
+    # With nothing scored there is no evidence, and a model would invent some.
+    agentic_data = {}
+    if total_questions:
+        from src.agents.report_agent import generate_agentic_report_summary
+        agentic_data = generate_agentic_report_summary(
+            transcript_text=transcript_text,
+            sentiment_summary=behavioral_summary,
+            proctoring_summary=proctoring_summary,
+            phase_scores=phase_scores,
+            custom_metrics=custom_metrics or [],
+        )
 
     cross_insights = agentic_data.get("cross_section_insights") or cross_insights
     recommendation = agentic_data.get("hiring_recommendation") or recommendation
@@ -144,6 +152,7 @@ def generate_report(
         "proctoring_summary": proctoring_summary,
         "behavioral_summary": behavioral_summary,
         "hiring_recommendation": recommendation,
+        "custom_metric_scores": agentic_data.get("custom_metric_scores") or {},
         "session_info": session_info or {},
     }
 
@@ -294,14 +303,15 @@ def _build_behavioral_summary(sentiment_data: list[dict]) -> dict:
             "posture_issues": 0,
             "gaze_issues": 0,
             "behavioral_flags": [],
+            "total_data_points": 0,
         }
     
     # Calculate averages
-    confidence_scores = [s.get("confidence_score", 50) for s in sentiment_data if s.get("confidence_score")]
+    confidence_scores = [s["confidence_score"] for s in sentiment_data if s.get("confidence_score") is not None]
     speaking_rates = [s.get("speaking_rate_wpm", 0) for s in sentiment_data if s.get("speaking_rate_wpm")]
-    filler_rates = [s.get("filler_rate", 0) for s in sentiment_data if s.get("filler_rate")]
+    filler_rates = [s.get("filler_rate", 0) for s in sentiment_data if s.get("filler_rate") is not None]
     
-    avg_confidence = round(sum(confidence_scores) / len(confidence_scores)) if confidence_scores else 50
+    avg_confidence = round(sum(confidence_scores) / len(confidence_scores)) if confidence_scores else 0
     avg_speaking_rate = round(sum(speaking_rates) / len(speaking_rates)) if speaking_rates else 0
     avg_filler_rate = round(sum(filler_rates) / len(filler_rates), 1) if filler_rates else 0
     

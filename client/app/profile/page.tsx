@@ -5,8 +5,9 @@ import { useState, useEffect } from "react"
 import { useAuth, useUser, useClerk } from "@clerk/nextjs"
 import { useRouter } from "next/navigation"
 import Navbar from "@/components/Navbar"
+import PageBackdrop from "@/components/PageBackdrop"
 import { StatusMessage } from "@/components/ui/status-message"
-import { getUserProfile, type UserProfileResponse, uploadResume, downloadResumeBlob } from "@/lib/api"
+import { getUserProfile, type UserProfileResponse, uploadResume, downloadResume, updateUserName, updateUserExperience, errorMessage } from "@/lib/api"
 import { PrimaryButton } from "@/components/ui/primary-button"
 
 export default function ProfilePage() {
@@ -91,19 +92,9 @@ export default function ProfilePage() {
   const handleDownload = async () => {
     try {
       setDownloadingResume(true)
-      const token = await getToken()
-      const { blob, filename } = await downloadResumeBlob(token ?? undefined)
-      
-      const url = URL.createObjectURL(blob)
-      const a = document.createElement("a")
-      a.href = url
-      a.download = filename || "resume.pdf"
-      document.body.appendChild(a)
-      a.click()
-      document.body.removeChild(a)
-      URL.revokeObjectURL(url)
+      await downloadResume(profile?.resume_file_name ?? null)
     } catch (err) {
-      setError("Failed to download resume. It may not exist.")
+      setError(errorMessage(err))
     } finally {
       setDownloadingResume(false)
     }
@@ -118,22 +109,7 @@ export default function ProfilePage() {
     try {
       setUpdatingName(true)
       setError("")
-      
-      const token = await getToken()
-      const headers = new Headers()
-      headers.append("Authorization", `Bearer ${token}`)
-      headers.append("Content-Type", "application/json")
-      
-      const response = await fetch("/api/users/me/name", {
-        method: "PUT",
-        headers,
-        body: JSON.stringify({ full_name: newName.trim() }),
-      })
-      
-      if (!response.ok) {
-        throw new Error("Failed to update name")
-      }
-      
+      await updateUserName(newName.trim())
       // Reload profile to show updated name
       await loadProfile()
       setEditingName(false)
@@ -154,22 +130,7 @@ export default function ProfilePage() {
     try {
       setUpdatingExperience(true)
       setError("")
-      
-      const token = await getToken()
-      const headers = new Headers()
-      headers.append("Authorization", `Bearer ${token}`)
-      headers.append("Content-Type", "application/json")
-      
-      const response = await fetch("/api/users/me/experience", {
-        method: "PUT",
-        headers,
-        body: JSON.stringify({ experience_level: newExperience.trim() }),
-      })
-      
-      if (!response.ok) {
-        throw new Error("Failed to update experience level")
-      }
-      
+      await updateUserExperience(newExperience.trim())
       await loadProfile()
       setEditingExperience(false)
     } catch (err) {
@@ -183,23 +144,8 @@ export default function ProfilePage() {
   if (!isLoaded || loading) {
     return (
       <div className="min-h-screen bg-[#F7F5F3] font-sans relative overflow-hidden flex items-center justify-center">
-        {/* Animated Grid Background */}
-        <div className="absolute inset-0 opacity-[0.03] pointer-events-none">
-          <div
-            className="absolute inset-0"
-            style={{
-              backgroundImage: `
-                linear-gradient(to right, #37322F 1px, transparent 1px),
-                linear-gradient(to bottom, #37322F 1px, transparent 1px)
-              `,
-              backgroundSize: "60px 60px",
-            }}
-          />
-        </div>
+      <PageBackdrop />
 
-        {/* Gradient Orbs */}
-        <div className="absolute top-0 left-1/4 w-96 h-96 bg-[#E8E3DF] rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-float" />
-        <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-[#DED9D5] rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-float" style={{ animationDelay: "2s" }} />
 
         <div className="w-8 h-8 rounded-full border-4 border-[#37322F]/20 border-t-[#37322F] animate-spin" />
       </div>
@@ -208,23 +154,8 @@ export default function ProfilePage() {
 
   return (
     <div className="min-h-screen bg-[#F7F5F3] font-sans relative overflow-hidden pb-20">
-      {/* Animated Grid Background */}
-      <div className="absolute inset-0 opacity-[0.03] pointer-events-none">
-        <div
-          className="absolute inset-0"
-          style={{
-            backgroundImage: `
-              linear-gradient(to right, #37322F 1px, transparent 1px),
-              linear-gradient(to bottom, #37322F 1px, transparent 1px)
-            `,
-            backgroundSize: "60px 60px",
-          }}
-        />
-      </div>
+      <PageBackdrop />
 
-      {/* Gradient Orbs */}
-      <div className="absolute top-0 left-1/4 w-96 h-96 bg-[#E8E3DF] rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-float pointer-events-none" />
-      <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-[#DED9D5] rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-float pointer-events-none" style={{ animationDelay: "2s" }} />
 
       <Navbar />
 
@@ -469,7 +400,10 @@ export default function ProfilePage() {
                   <div className="flex items-start justify-between">
                     <div>
                       <h3 className="text-lg font-bold text-[#2F3037] mb-1">
-                        {session.target_role} <span className="text-[rgba(55,50,47,0.4)]">at</span> {session.target_company}
+                        {session.target_role}
+                        {session.target_company && session.target_company !== "General" && (
+                          <> <span className="text-[rgba(55,50,47,0.4)]">at</span> {session.target_company}</>
+                        )}
                       </h3>
                       <p className="text-[13px] text-[rgba(55,50,47,0.6)] font-medium">
                         {new Date(session.started_at).toLocaleDateString(undefined, {

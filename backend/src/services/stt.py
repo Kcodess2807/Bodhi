@@ -6,7 +6,6 @@ import io
 import tempfile
 from pathlib import Path
 
-import numpy as np
 import soundfile as sf
 from sarvamai import SarvamAI
 from sarvamai import AsyncSarvamAI

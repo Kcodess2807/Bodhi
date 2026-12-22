@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react"
 import { useParams, useRouter } from "next/navigation"
 import Navbar from "@/components/Navbar"
-import { type InterviewReport, getInterviewReport, downloadReportPDF } from "@/lib/api"
+import PageBackdrop from "@/components/PageBackdrop"
+import { ApiError, errorMessage, type InterviewReport, getInterviewReport, downloadReportPDF } from "@/lib/api"
 
 /* ── helpers ─────────────────────────────────────────────────── */
 
@@ -108,11 +109,10 @@ export default function ReportPage() {
           setLoading(false)
           return
         } catch (err) {
-          const msg = String(err)
           // 404 → report not generated yet; keep polling. Otherwise give up.
-          if (!msg.includes("404")) {
+          if (!(err instanceof ApiError && err.status === 404)) {
             if (!cancelled) {
-              setError(msg)
+              setError(errorMessage(err))
               setLoading(false)
             }
             return
@@ -133,7 +133,7 @@ export default function ReportPage() {
   const handleDownloadPDF = async () => {
     setDownloadingPDF(true)
     try { await downloadReportPDF(sessionId) }
-    catch (err) { setError(String(err)) }
+    catch (err) { setError(errorMessage(err)) }
     finally { setDownloadingPDF(false) }
   }
 
@@ -141,23 +141,8 @@ export default function ReportPage() {
   if (loading) {
     return (
       <div className="min-h-screen bg-[#F7F5F3] relative overflow-hidden">
-        {/* Animated Grid Background */}
-        <div className="absolute inset-0 opacity-[0.03] pointer-events-none">
-          <div
-            className="absolute inset-0"
-            style={{
-              backgroundImage: `
-                linear-gradient(to right, #37322F 1px, transparent 1px),
-                linear-gradient(to bottom, #37322F 1px, transparent 1px)
-              `,
-              backgroundSize: "60px 60px",
-            }}
-          />
-        </div>
+      <PageBackdrop />
 
-        {/* Gradient Orbs */}
-        <div className="absolute top-0 left-1/4 w-96 h-96 bg-[#E8E3DF] rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-float" />
-        <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-[#DED9D5] rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-float" style={{ animationDelay: "2s" }} />
 
         <Navbar />
         <div className="flex items-center justify-center pt-40">
@@ -173,23 +158,8 @@ export default function ReportPage() {
   if (error || !report) {
     return (
       <div className="min-h-screen bg-[#F7F5F3] relative overflow-hidden">
-        {/* Animated Grid Background */}
-        <div className="absolute inset-0 opacity-[0.03] pointer-events-none">
-          <div
-            className="absolute inset-0"
-            style={{
-              backgroundImage: `
-                linear-gradient(to right, #37322F 1px, transparent 1px),
-                linear-gradient(to bottom, #37322F 1px, transparent 1px)
-              `,
-              backgroundSize: "60px 60px",
-            }}
-          />
-        </div>
+      <PageBackdrop />
 
-        {/* Gradient Orbs */}
-        <div className="absolute top-0 left-1/4 w-96 h-96 bg-[#E8E3DF] rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-float" />
-        <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-[#DED9D5] rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-float" style={{ animationDelay: "2s" }} />
 
         <Navbar />
         <div className="flex items-center justify-center pt-40">
@@ -214,23 +184,8 @@ export default function ReportPage() {
 
   return (
     <div className="min-h-screen bg-[#F7F5F3] relative overflow-hidden">
-      {/* Animated Grid Background */}
-      <div className="absolute inset-0 opacity-[0.03] pointer-events-none">
-        <div
-          className="absolute inset-0"
-          style={{
-            backgroundImage: `
-              linear-gradient(to right, #37322F 1px, transparent 1px),
-              linear-gradient(to bottom, #37322F 1px, transparent 1px)
-            `,
-            backgroundSize: "60px 60px",
-          }}
-        />
-      </div>
+      <PageBackdrop />
 
-      {/* Gradient Orbs */}
-      <div className="absolute top-0 left-1/4 w-96 h-96 bg-[#E8E3DF] rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-float" />
-      <div className="absolute bottom-0 right-1/4 w-96 h-96 bg-[#DED9D5] rounded-full mix-blend-multiply filter blur-3xl opacity-30 animate-float" style={{ animationDelay: "2s" }} />
 
       <Navbar />
 
@@ -249,7 +204,7 @@ export default function ReportPage() {
               <p className="text-xs text-[rgba(55,50,47,0.5)] uppercase tracking-wider mb-1">Bodhi · Interview Report</p>
               <h1 className="text-2xl font-bold text-[#37322F]">{info.candidate_name || "Candidate"}</h1>
               <p className="text-sm text-[rgba(55,50,47,0.6)] mt-1">
-                {info.target_role}{info.target_company ? ` at ${info.target_company}` : ""}
+                {info.target_role}{info.target_company && info.target_company !== "General" ? ` at ${info.target_company}` : ""}
               </p>
               <p className="text-xs text-[rgba(55,50,47,0.35)] mt-1 font-mono">
                 Session: {info.session_id}
@@ -269,10 +224,10 @@ export default function ReportPage() {
               </div>
               <div className="text-right space-y-1">
                 <p className="text-sm text-[rgba(55,50,47,0.6)]">
-                  <span className="font-semibold text-[#37322F]">{report.total_questions}</span> questions
+                  <span className="font-semibold text-[#37322F]">{report.total_questions}</span> {report.total_questions === 1 ? "question" : "questions"}
                 </p>
                 <p className="text-sm text-[rgba(55,50,47,0.6)]">
-                  <span className="font-semibold text-[#37322F]">{phases.length}</span> phases
+                  <span className="font-semibold text-[#37322F]">{phases.length}</span> {phases.length === 1 ? "round" : "rounds"}
                 </p>
               </div>
             </div>
@@ -397,6 +352,23 @@ export default function ReportPage() {
           </div>
         </section>
 
+        {Object.keys(report.custom_metric_scores ?? {}).length > 0 && (
+          <section className="space-y-4">
+            <h2 className="text-lg font-bold text-[#37322F] flex items-center gap-2.5">
+              <span className="w-1 h-5 rounded-full bg-[#37322F] opacity-60 shrink-0" />
+              Company Metrics
+            </h2>
+            <dl className="rounded-2xl border border-[rgba(55,50,47,0.08)] bg-white p-5 space-y-3 text-sm">
+              {Object.entries(report.custom_metric_scores!).map(([name, assessment]) => (
+                <div key={name}>
+                  <dt className="font-semibold text-[#37322F]">{name}</dt>
+                  <dd className="text-[rgba(55,50,47,0.7)]">{assessment}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        )}
+
         {/* ── Behavioral Analytics ───────────────────────────────── */}
         <section className="space-y-4">
           <h2 className="text-lg font-bold text-[#37322F] flex items-center gap-2.5">
@@ -457,7 +429,7 @@ export default function ReportPage() {
                 <p className="text-xs text-[rgba(55,50,47,0.5)] mb-2">Behavioral Flags</p>
                 <div className="flex flex-wrap gap-1.5">
                   {behavior.behavioral_flags.map((flag, i) => (
-                    <Badge key={i} text={flag} color="#d97706" />
+                    <Badge key={i} text={flag.replaceAll("_", " ")} color="#d97706" />
                   ))}
                 </div>
               </div>

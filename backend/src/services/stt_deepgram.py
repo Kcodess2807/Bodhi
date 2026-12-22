@@ -68,11 +68,13 @@ class DeepgramStreamingSTT:
         self._receive_task: Optional[asyncio.Task] = None
         self._keepalive_task: Optional[asyncio.Task] = None
         self._accumulated_transcript: str = ""
+        self._speech_start: Optional[float] = None
+        self._speech_end = 0.0
         self._on_interim: Optional[Callable] = None
         self._on_final: Optional[Callable] = None
         self._on_utterance_end: Optional[Callable] = None
+        self._on_lost: Optional[Callable] = None
         self._closing = False
-        self._reconnect_attempts = 0
 
     # ------------------------------------------------------------------ #
     #  Connection lifecycle
@@ -83,9 +85,13 @@ class DeepgramStreamingSTT:
         *,
         on_interim: Optional[Callable[[str], Awaitable[None]]] = None,
         on_final: Optional[Callable[[str], Awaitable[None]]] = None,
-        on_utterance_end: Optional[Callable[[str], Awaitable[None]]] = None,
+        on_utterance_end: Optional[Callable[[str, float], Awaitable[None]]] = None,
+        on_lost: Optional[Callable[[], Awaitable[None]]] = None,
     ) -> None:
-        """Open a persistent streaming connection to Deepgram."""
+        """Open a persistent streaming connection to Deepgram.
+
+        on_utterance_end receives the transcript and how many seconds were spoken.
+        """
         if not self.api_key:
             raise RuntimeError("DEEPGRAM_API_KEY is not configured")
 
@@ -93,11 +99,12 @@ class DeepgramStreamingSTT:
         if self.ws is not None:
             await self.close()
 
+        self._accumulated_transcript = ""
         self._on_interim = on_interim
         self._on_final = on_final
         self._on_utterance_end = on_utterance_end
+        self._on_lost = on_lost
         self._closing = False
-        self._reconnect_attempts = 0
         await self._open_connection()
 
     async def _open_connection(self) -> None:
@@ -132,7 +139,6 @@ class DeepgramStreamingSTT:
             ping_interval=20,
             ping_timeout=10,
         )
-        self._accumulated_transcript = ""
 
         # Start the background receiver + keepalive sender
         self._receive_task = asyncio.create_task(self._receive_loop())
@@ -233,6 +239,10 @@ class DeepgramStreamingSTT:
                         if is_final:
                             # Finalized segment — accumulate
                             self._accumulated_transcript += transcript + " "
+                            if words := alternatives[0].get("words"):
+                                if self._speech_start is None:
+                                    self._speech_start = words[0]["start"]
+                                self._speech_end = words[-1]["end"]
                             if self._on_final:
                                 await self._on_final(
                                     self._accumulated_transcript.strip()
@@ -246,11 +256,12 @@ class DeepgramStreamingSTT:
                 elif msg_type == "UtteranceEnd":
                     # Deepgram's endpointing detected end-of-turn
                     transcript = self._accumulated_transcript.strip()
-                    if transcript:
-                        logger.info("STT utterance_end → %s", transcript)
-                        if self._on_utterance_end:
-                            await self._on_utterance_end(transcript)
-                        self._accumulated_transcript = ""
+                    self._accumulated_transcript = ""
+                    # Word timings, not wall-clock: partials arrive too late to time by.
+                    seconds = max(0.0, self._speech_end - (self._speech_start or 0.0))
+                    self._speech_start = None
+                    if transcript and self._on_utterance_end:
+                        await self._on_utterance_end(transcript, seconds)
 
             # Some closures (e.g. Deepgram's own idle timeout) end the async
             # iterator without raising — treat that the same as a dropped
@@ -272,21 +283,16 @@ class DeepgramStreamingSTT:
     async def _handle_unexpected_close(self, reason: str) -> None:
         """Reconnect transparently so a dropped socket doesn't silently kill
         transcription for the rest of the interview."""
-        if self._reconnect_attempts >= _MAX_RECONNECT_ATTEMPTS:
-            logger.error(
-                "Deepgram reconnect giving up after %d attempts (last reason: %s)",
-                self._reconnect_attempts, reason,
-            )
-            return
-
-        self._reconnect_attempts += 1
-        logger.warning(
-            "Deepgram reconnecting (attempt %d/%d) after: %s",
-            self._reconnect_attempts, _MAX_RECONNECT_ATTEMPTS, reason,
-        )
-        await asyncio.sleep(0.5)
-        try:
-            await self._open_connection()
-            self._reconnect_attempts = 0  # reset after a clean reconnect
-        except Exception as exc:
-            logger.error("Deepgram reconnect failed: %s", exc)
+        for attempt in range(1, _MAX_RECONNECT_ATTEMPTS + 1):
+            logger.warning("Deepgram reconnecting (attempt %d) after: %s", attempt, reason)
+            await asyncio.sleep(0.5 * attempt)
+            if self._closing:
+                return
+            try:
+                await self._open_connection()
+                return
+            except Exception as exc:
+                reason = str(exc)
+        logger.error("Deepgram reconnect gave up: %s", reason)
+        if self._on_lost:
+            await self._on_lost()
