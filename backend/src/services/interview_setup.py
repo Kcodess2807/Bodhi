@@ -183,8 +183,14 @@ def _seniority_to_difficulty(candidate_profile: dict, explicit_level: str = "") 
 _CURRICULUM_PROMPT = """\
 You are an expert technical interviewer preparing a custom interview curriculum.
 Generate exactly 2 targeted questions for each of the following 2 phases for a {role} at {company}.
-The candidate's experience level is: {experience_level}. Tailor the difficulty, expectations, and nature of the questions accordingly.
-Use the provided company profile and job description to make the questions highly specific and realistic.
+The candidate's experience level is: {experience_level}. This is a HARD constraint, not a hint:
+- intern / fresher / junior: fundamentals and understanding only. Do NOT ask deep optimization,
+  production-scale, failure-mode, or architecture-design questions — even if the JD lists advanced
+  tooling. Ask what things are and why they're used, not how to tune them at scale.
+- mid: hands-on usage, real trade-offs, everyday debugging.
+- senior / staff / lead: system design, scale, optimization, and architectural judgement.
+Use the provided company profile and job description to make the questions specific and realistic,
+but never exceed the difficulty appropriate for the stated experience level.
 
 COMPANY PROFILE:
 {profile_text}
@@ -245,6 +251,27 @@ def generate_interview_curriculum(
         return {"technical": [], "dsa": []}
 
 
+def _jd_questions(jd_text: str, level: str, profile: dict, gap_map: dict, storage) -> list[str]:
+    """Questions on the technologies a job description names. Empty on failure."""
+    try:
+        from src.rag import extract_jd_topics, get_topic_questions, tier_for_topic
+
+        # Three topics at two questions each is already more than the round asks.
+        topics = extract_jd_topics(jd_text)[:3]
+
+        def ask(topic: str) -> list[str]:
+            tier = tier_for_topic(
+                topic, gap_map, experience_level=level, candidate_profile=profile
+            )
+            return get_topic_questions(topic, storage, tier=tier, limit=2)
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            return [q for questions in pool.map(ask, topics) for q in questions]
+    except Exception:
+        log.warning("Job description questions failed", exc_info=True)
+        return []
+
+
 def prepare_session(
     body: InterviewStartRequest,
     user_id: str,
@@ -263,8 +290,6 @@ def prepare_session(
 
     profile_id = _resolve_owned_profile_id(storage, body.user_id, user_id)
     level = body.experience_level
-    if mode != "standard":
-        level = storage.get_user_experience_level(user_id) or level
 
     # Resume interviews draw questions from the resume; only the technical and
     # coding rounds use a pre-generated queue.
@@ -286,6 +311,12 @@ def prepare_session(
         )
         entity_context = entity_job.result()
         curriculum = curriculum_job.result() if curriculum_job else {}
+
+    if body.jd_text.strip() and wants_curriculum and not demo_phase:
+        curriculum["technical"] = (
+            _jd_questions(body.jd_text, level, profile, gap_map, storage)
+            + curriculum.get("technical", [])
+        )[:6]
 
     target_question = ""
     if demo_phase:
@@ -329,5 +360,6 @@ def prepare_session(
         "gap_map": gap_map,
         "demo_mode": bool(demo_phase),
         "demo_phase": demo_phase or "",
+        "quick_demo": body.quick_demo and not demo_phase,
         "clerk_user_id": user_id,
     }

@@ -368,12 +368,13 @@ class DeepgramTTSStream:
     async def close(self) -> None:
         await self._http.aclose()
 
-    async def _fetch(self, text: str, out: asyncio.Queue) -> None:
+    async def _fetch(self, text: str, out: asyncio.Queue, retry: bool = True) -> None:
         """Queue one sentence's audio, then None, or the error that stopped it."""
         params = {
             "model": self.voice, "encoding": "linear16", "container": "none",
             "sample_rate": self.sample_rate,
         }
+        started = False
         try:
             async with self._http.stream(
                 "POST", "https://api.deepgram.com/v1/speak", params=params, json={"text": text}
@@ -382,11 +383,14 @@ class DeepgramTTSStream:
                     detail = (await response.aread())[:200]
                     raise TTSError(f"Deepgram {response.status_code}: {detail!r}")
                 async for chunk in response.aiter_bytes():
+                    started = True
                     out.put_nowait(chunk)
             out.put_nowait(None)
         except TTSError as exc:
             out.put_nowait(exc)
         except httpx.HTTPError as exc:
+            if retry and not started:  # once heard, starting over would repeat words
+                return await self._fetch(text, out, retry=False)
             out.put_nowait(TTSError(f"Deepgram: {type(exc).__name__}"))
 
     async def stream_tts(self, text_chunks: AsyncIterator[str]) -> AsyncGenerator[bytes, None]:

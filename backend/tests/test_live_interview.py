@@ -1,10 +1,13 @@
 """End-to-end interview over the real HTTP app, socket, graph and report code.
 Only the edges are faked: the LLM, Postgres, and the two speech providers."""
 
+import asyncio
+import copy
 import json
 import time
 from contextlib import asynccontextmanager
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from langchain_core.messages import AIMessage
@@ -24,12 +27,22 @@ class ScriptedLLM:
 
     def __init__(self, *replies):
         self.replies, self.prompts, self.delay = list(replies), [], 0
+        self.skips_rounds = False  # leave each new round at once, if tools allow it
 
-    def bind_tools(self, _tools):
-        return self
+    def bind_tools(self, _tools, tool_choice=None):
+        if not tool_choice:
+            return self
+        if tool_choice == "none":
+            no_tools = copy.copy(self)  # same script, same record
+            no_tools.skips_rounds = False
+            return no_tools
+        forced = score() if tool_choice == "score_answer" else (tool_choice, {})
+        return ScriptedLLM(*[calls(forced)] * 9)
 
     def invoke(self, messages, *_a, **_k):
         self.prompts.append(messages)
+        if self.skips_rounds and "JUST STARTED" in messages[-1].content:
+            return calls(("transition_phase", {"next_phase": "wrapup"}))
         reply = self.replies.pop(0) if self.replies else "Next question?"
         time.sleep(self.delay)
         if isinstance(reply, Exception):
@@ -285,7 +298,7 @@ def test_reconnect_resumes_and_leaving_still_writes_a_report(world):
 
 
 def test_demo_stays_in_one_phase_and_stops_at_the_limit(world):
-    world.script("Practice time.", *[x for i in range(3) for x in (calls(score()), f"Q{i}")])
+    world.script("Practice time.")  # and then never asks to score or to finish
     sid = prepare(world, demo_phase="dsa")
     assert sid.startswith("demo-dsa-")
     with world.client.websocket_connect(f"/api/interviews/{sid}/ws") as ws:
@@ -296,6 +309,55 @@ def test_demo_stays_in_one_phase_and_stops_at_the_limit(world):
             ws.send_bytes(b"answer")
             ends.append(until(ws, "reply_complete")["should_end"])
     assert ends == [False, False, True]
+
+
+def test_quick_demo_covers_every_phase_then_ends(world):
+    world.script("Hi.")  # and then never asks to score or to move on
+    world.llm.skips_rounds = True
+    sid = prepare(world, quick_demo=True)
+    seen = []
+    with world.client.websocket_connect(f"/api/interviews/{sid}/ws") as ws:
+        until(ws, "greeting_complete")
+        for _ in range(11):
+            ws.send_bytes(b"answer")
+            reply = until(ws, "reply_complete")
+            seen.append((reply["phase"], reply["should_end"]))
+    assert [p for p, _ in seen] == [
+        "intro", *["technical"] * 2, *["behavioral"] * 2, *["dsa"] * 2, *["project"] * 2,
+        *["wrapup"] * 2,
+    ]
+    assert [end for _, end in seen] == [False] * 10 + [True]
+    told = ["JUST STARTED" in prompt[-1].content for prompt in world.llm.prompts]
+    assert told.count(True) == 5  # once per change of round
+
+
+def test_job_description_questions_match_level_and_reach_the_interviewer(world, monkeypatch):
+    asked = []
+
+    def bank(topic, _storage, tier, limit):
+        asked.append((topic, tier))
+        return [f"What is {topic}?"]
+
+    monkeypatch.setattr("src.rag.extract_jd_topics", lambda _jd: ["docker", "kafka"])
+    monkeypatch.setattr("src.rag.get_topic_questions", bank)
+    monkeypatch.setattr(world.storage, "get_user_profile", lambda _id: {
+        "clerk_user_id": None, "professional_summary": {"seniority_level": "senior"},
+    }, raising=False)
+    monkeypatch.setattr("src.services.interview_setup.owns", lambda *_a: True)
+    world.script(
+        "{}",  # gap analysis
+        "Hello.",
+        calls(("transition_phase", {"next_phase": "technical"})),
+        "What is Docker?",
+    )
+    sid = prepare(world, mode="option_b", user_id="p1", experience_level="Intern",
+                  jd_text="Docker and Kafka at scale")
+    assert sorted(asked) == [("docker", "conceptual"), ("kafka", "conceptual")]
+    with world.client.websocket_connect(f"/api/interviews/{sid}/ws") as ws:
+        until(ws, "greeting_complete")
+        ws.send_bytes(b"I build backends")
+        until(ws, "reply_complete")
+    assert "What is docker?" in world.llm.prompts[-1][0].content
 
 
 def test_strangers_cannot_open_or_read_a_session(world):
@@ -335,3 +397,55 @@ def test_stalled_model_call_is_asked_again():
     start = time.time()
     assert invoke_live(Stalls(), [], patience=0.1) == "quick"
     assert time.time() - start < 1
+
+
+@pytest.mark.parametrize("drops, spoken", [(1, True), (2, False)])
+def test_voice_retries_a_dropped_connection_once(drops, spoken):
+    from src.services.tts import DeepgramTTSStream, TTSError
+
+    tries = []
+
+    def answer(request):
+        tries.append(request)
+        if len(tries) <= drops:
+            raise httpx.RemoteProtocolError("dropped")
+        return httpx.Response(200, content=b"pcm!")
+
+    async def speak():
+        tts = DeepgramTTSStream(api_key="k", voice="v")
+        await tts.close()
+        tts._http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
+
+        async def text():
+            yield "Hello."
+
+        return b"".join([chunk async for chunk in tts.stream_tts(text())])
+
+    if spoken:
+        assert asyncio.run(speak()) == b"pcm!"
+    else:
+        with pytest.raises(TTSError):
+            asyncio.run(speak())
+    assert len(tries) == 2
+
+
+def test_tool_calls_written_as_text_are_never_spoken():
+    from src.services.llm import spoken_text
+
+    assert spoken_text('Great work.\nend_interview(summary="She said \\"hi\\" (twice). It\'s fine.")') == "Great work."
+    assert spoken_text("score_answer(accuracy=2, needs_probing=true, probe_reason='vague')\n\nAnd then?") == "And then?"
+    assert spoken_text("Call foo(bar) and say why (briefly).") == "Call foo(bar) and say why (briefly)."
+
+
+def test_a_silent_reply_does_not_count_as_a_question():
+    from langchain_core.messages import HumanMessage
+
+    from src.graph import _at_limit
+    from src.services.finalize import CONTINUE_MESSAGE
+
+    state = {"quick_demo": True, "current_phase": "technical", "messages": [
+        AIMessage("Q1"), HumanMessage("A1"), AIMessage(""), HumanMessage(CONTINUE_MESSAGE),
+    ]}
+    assert not _at_limit(state)
+    state["messages"] += [AIMessage("Q2"), HumanMessage("A2")]
+    assert _at_limit(state)

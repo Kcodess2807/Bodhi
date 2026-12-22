@@ -34,7 +34,7 @@ from src.cache import BodhiCache
 from src.services.behavioral import compute_speech_behavioral
 from src.services.finalize import CONTINUE_MESSAGE, finalize_later, spoken_messages
 from src.services.interview_setup import OPENING_MESSAGE
-from src.services.llm import _extract_text
+from src.services.llm import _extract_text, spoken_text
 from src.services.stt_deepgram import DeepgramStreamingSTT
 from src.services.tts import DeepgramTTSStream, SarvamTTSStream, TTSError, split_sentences
 from src.storage import BodhiStorage
@@ -152,7 +152,7 @@ class LiveInterview:
         last = state["messages"][-1]
         if not isinstance(last, AIMessage):
             return ""
-        return _extract_text(last.content).replace("[END_INTERVIEW]", "").strip()
+        return spoken_text(last.content)
 
     async def think(self) -> dict:
         """Answer everything the candidate has said so far.

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import threading
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -12,13 +11,13 @@ from langchain_core.messages import AIMessage, HumanMessage
 from src.cache import BodhiCache
 from src.report import generate_report
 from src.services.interview_setup import OPENING_MESSAGE
-from src.services.llm import _extract_text
+from src.services.llm import spoken_text
 from src.storage import BodhiStorage
 
 log = logging.getLogger("bodhi.finalize")
 
 # Sent when the model goes quiet after a tool call. Never shown to anyone.
-CONTINUE_MESSAGE = "[continue]"
+CONTINUE_MESSAGE = "Please go on."  # sent when the model returns no words
 
 _background: set[asyncio.Task] = set()
 _running: set[str] = set()
@@ -35,7 +34,7 @@ def spoken_messages(state: dict) -> list[dict]:
             role = "assistant"
         else:
             continue
-        text = _extract_text(msg.content).replace("[END_INTERVIEW]", "").strip()
+        text = spoken_text(msg.content)
         if text and text not in (OPENING_MESSAGE, CONTINUE_MESSAGE):
             out.append({"role": role, "content": text})
     return out
@@ -117,9 +116,8 @@ def _finalize(session_id: str, state: dict, storage: BodhiStorage) -> None:
         )
     except Exception:
         log.exception("Saving transcript for %s failed", session_id)
-    # Off by default: this puts what one candidate said into context every other
-    # candidate for that company receives.
-    if len(messages) >= 6 and os.getenv("SHARE_INTERVIEW_KNOWLEDGE", "").lower() == "true":
+    # Does nothing unless BODHI_RAG_AUTO_CONTRIBUTE is set.
+    if len(messages) >= 6:
         try:
             from src.rag import extract_and_contribute
 

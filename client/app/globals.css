@@ -36,8 +36,16 @@
   --sidebar-accent-foreground: oklch(0.205 0 0);
   --sidebar-border: oklch(0.922 0 0);
   --sidebar-ring: oklch(0.708 0 0);
-  --font-inter: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-inter: "Montserrat", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --font-instrument-serif: "Instrument Serif", ui-serif, serif;
+
+  /* Bodhi warm palette — single source of truth for the whole app */
+  --bodhi-bg: #faf6f0;
+  --bodhi-surface: #fffdfb;
+  --bodhi-ink: #1a1a1a;
+  --bodhi-clay: #d97757;
+  --bodhi-clay-dark: #c4643f;
+  --bodhi-line: rgba(55, 50, 47, 0.12);
 }
 
 @keyframes float {
@@ -81,63 +89,13 @@
   100% { background-position: 1000px 0; }
 }
 
-@keyframes siriPulse {
-  0%, 100% {
-    transform: scale(1);
-    opacity: 0.6;
-  }
-  50% {
-    transform: scale(1.1);
-    opacity: 0.3;
-  }
-}
-
-@keyframes siriRing1 {
-  0% {
-    transform: scale(1);
-    opacity: 0.4;
-  }
-  50% {
-    transform: scale(1.15);
-    opacity: 0.2;
-  }
-  100% {
-    transform: scale(1);
-    opacity: 0.4;
-  }
-}
-
-@keyframes siriRing2 {
-  0% {
-    transform: scale(1);
-    opacity: 0.5;
-  }
-  50% {
-    transform: scale(1.2);
-    opacity: 0.25;
-  }
-  100% {
-    transform: scale(1);
-    opacity: 0.5;
-  }
-}
-
-@keyframes siriRing3 {
-  0% {
-    transform: scale(1);
-    opacity: 0.6;
-  }
-  50% {
-    transform: scale(1.25);
-    opacity: 0.3;
-  }
-  100% {
-    transform: scale(1);
-    opacity: 0.6;
-  }
-}
-
 @theme inline {
+  --color-bodhi-bg: var(--bodhi-bg);
+  --color-bodhi-surface: var(--bodhi-surface);
+  --color-bodhi-ink: var(--bodhi-ink);
+  --color-bodhi-clay: var(--bodhi-clay);
+  --color-bodhi-clay-dark: var(--bodhi-clay-dark);
+  --color-bodhi-line: var(--bodhi-line);
   --font-sans: var(--font-inter);
   --font-serif: var(--font-instrument-serif);
   --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Consolas, "Liberation Mono", Menlo, monospace;
@@ -185,6 +143,7 @@
   }
   body {
     @apply bg-background text-foreground;
+    font-family: var(--font-inter), ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   }
 }
 
@@ -217,18 +176,6 @@
   
   .animate-scale-in {
     animation: scaleIn 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-  }
-  
-  .animate-siri-ring-1 {
-    animation: siriRing1 2s ease-in-out infinite;
-  }
-  
-  .animate-siri-ring-2 {
-    animation: siriRing2 1.8s ease-in-out infinite;
-  }
-  
-  .animate-siri-ring-3 {
-    animation: siriRing3 1.6s ease-in-out infinite;
   }
   
   .shimmer {
@@ -287,12 +234,12 @@
   backdrop-filter: blur(8.25px);
 }
 
-/* Smooth scroll behavior */
+
 html {
   scroll-behavior: smooth;
 }
 
-/* Custom scrollbar */
+
 ::-webkit-scrollbar {
   width: 8px;
   height: 8px;

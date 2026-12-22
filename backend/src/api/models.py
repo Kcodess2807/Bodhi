@@ -120,6 +120,8 @@ class InterviewStartRequest(BaseModel):
     interviewer_persona: Literal["bodhi", "riya"] = "bodhi"
     # Practise one phase only; company, role and mode are then ignored.
     demo_phase: Literal["intro", "technical", "behavioral", "dsa", "project"] | None = None
+    # Every phase, one question and at most one follow-up each.
+    quick_demo: bool = False
 
 
 class InterviewStartResponse(BaseModel):

@@ -118,8 +118,12 @@ export interface UserProfileResponse {
   experience_level: string | null;
 }
 
-export const getUserProfile = (authToken?: string) =>
-  request<UserProfileResponse>("/api/users/me/profile", undefined, authToken);
+export const getUserProfile = async (authToken?: string): Promise<UserProfileResponse> => {
+  const user = await request<Omit<UserProfileResponse, "resume_data"> & { resume_data: ParsedResume | null }>(
+    "/api/users/me/profile", undefined, authToken
+  );
+  return { ...user, resume_data: user.resume_data && toCandidateProfile(user.resume_data) };
+};
 
 export const updateUserName = (full_name: string) => putJson("/api/users/me/name", { full_name });
 
@@ -292,22 +296,50 @@ export interface CandidateProfile {
     institution: string;
     year: string;
   }>;
-  projects: Array<{
-    name: string;
-    description: string;
-    technologies: string[];
+}
+
+/** What the resume parser stores. The model fills it in, so anything can be missing. */
+interface ParsedResume {
+  full_name?: string;
+  professional_summary?: string;
+  contact?: { email?: string | null; phone?: string | null };
+  technical_skills?: string[];
+  work_experience?: Array<{
+    title?: string; company?: string; start_date?: string | null; end_date?: string | null; highlights?: string[];
+  }>;
+  education?: Array<{
+    degree?: string; field?: string | null; institution?: string; graduation_year?: string | null;
   }>;
 }
+
+const toCandidateProfile = (resume: ParsedResume): CandidateProfile => ({
+  name: resume.full_name ?? "",
+  email: resume.contact?.email ?? null,
+  phone: resume.contact?.phone ?? null,
+  summary: resume.professional_summary ?? null,
+  skills: resume.technical_skills ?? [],
+  experience: (resume.work_experience ?? []).map((job) => ({
+    title: job.title ?? "",
+    company: job.company ?? "",
+    duration: [job.start_date, job.end_date].filter(Boolean).join(" – "),
+    description: (job.highlights ?? []).join(" "),
+  })),
+  education: (resume.education ?? []).map((school) => ({
+    degree: [school.degree, school.field].filter(Boolean).join(", "),
+    institution: school.institution ?? "",
+    year: school.graduation_year ?? "",
+  })),
+});
 
 export interface ResumeUploadResponse {
   user_id: string;
   profile: CandidateProfile;
 }
 
-export const uploadResume = (file: File, authToken?: string) => {
+export const uploadResume = async (file: File, authToken?: string): Promise<ResumeUploadResponse> => {
   const form = new FormData();
   form.append("file", file);
-  return request<ResumeUploadResponse>(
+  const { user_id, profile } = await request<{ user_id: string; profile: ParsedResume }>(
     "/api/resumes/upload",
     {
       method: "POST",
@@ -315,15 +347,22 @@ export const uploadResume = (file: File, authToken?: string) => {
     },
     authToken
   );
+  return { user_id, profile: toCandidateProfile(profile) };
 };
 
-export const getResumeProfile = (userId: string) =>
-  request<CandidateProfile>(`/api/resumes/${userId}`);
+export const getResumeProfile = async (userId: string) =>
+  toCandidateProfile(
+    (await request<{ professional_summary: ParsedResume }>(`/api/resumes/${userId}`)).professional_summary
+  );
 
 // ── Interviews ───────────────────────────────────────────
 
 export const DEMO_PHASES = ["intro", "technical", "behavioral", "dsa", "project"] as const;
 export type DemoPhase = (typeof DEMO_PHASES)[number];
+
+/** Interviews without a company are stored under this name. */
+export const companyLabel = (company: string | null | undefined) =>
+  company && company !== "General" ? company : "";
 
 export interface SessionState {
   session_id: string;
@@ -348,6 +387,8 @@ export const prepareInterview = (data: {
   jd_text?: string;
   interviewer_persona?: "bodhi" | "riya";
   demo_phase?: DemoPhase;
+  /** Every round, but one question each. */
+  quick_demo?: boolean;
 }) =>
   request<InterviewPrepare>("/api/interviews/prepare", {
     method: "POST",

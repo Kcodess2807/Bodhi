@@ -11,6 +11,14 @@ import psycopg2.extras
 import psycopg2.pool
 
 
+# Marker written to company_documents.contributed_by by the auto-extraction path
+# (rag.extract_and_contribute). Chunks tagged with this are LLM summaries of
+# candidate transcripts — untrusted, and MUST NOT be served back as company
+# intel to future candidates (that's the RAG poisoning loop). Retrieval filters
+# these out; only human/admin-uploaded docs are trusted.
+AUTO_CONTRIB_MARKER = "bodhi_auto"
+
+
 def _default_database_url() -> str:
     return os.getenv("DATABASE_URL", "")
 
@@ -77,6 +85,14 @@ CREATE TABLE IF NOT EXISTS company_documents (
     created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS topic_questions (
+    id              SERIAL PRIMARY KEY,
+    topic           TEXT NOT NULL,
+    question        TEXT NOT NULL,
+    tier            TEXT NOT NULL DEFAULT 'practical',
+    created_at      TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS role_profiles (
     id              SERIAL PRIMARY KEY,
     role_name       TEXT NOT NULL UNIQUE,
@@ -111,6 +127,7 @@ CREATE TABLE IF NOT EXISTS sentiment_data (
     timestamp           TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE INDEX IF NOT EXISTS idx_topic_questions_topic ON topic_questions(LOWER(topic));
 CREATE INDEX IF NOT EXISTS idx_transcripts_session ON transcripts(session_id);
 CREATE INDEX IF NOT EXISTS idx_entities_company ON entities(company_name);
 CREATE INDEX IF NOT EXISTS idx_company_docs_lookup ON company_documents(company_name, role);
@@ -549,7 +566,11 @@ class BodhiStorage:
         query_embedding: list[float],
         top_k: int = 5,
     ) -> list[dict]:
-        """Cosine-similarity search, merging role-only general docs + company-specific docs."""
+        """Cosine-similarity search, merging role-only general docs + company-specific docs.
+
+        Untrusted auto-extracted chunks (contributed_by = AUTO_CONTRIB_MARKER) are
+        excluded so candidate-derived summaries can never be served back as company
+        intel — closing the RAG poisoning loop even for rows already in the table."""
         emb_str = str(query_embedding)
         with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
             cur.execute(
@@ -560,11 +581,48 @@ class BodhiStorage:
                 "  OR"
                 "  (company_name = 'general' AND LOWER(role) = LOWER(%s))"
                 ") "
+                "AND contributed_by IS DISTINCT FROM %s "
                 "ORDER BY embedding <=> %s::vector "
                 "LIMIT %s",
-                (emb_str, company_name, role, role, emb_str, top_k),
+                (emb_str, company_name, role, role, AUTO_CONTRIB_MARKER, emb_str, top_k),
             )
             return [dict(row) for row in cur.fetchall()]
+
+    # ── Topic question bank (JD-driven, cached across candidates) ──────────────
+
+    def get_topic_questions(self, topic: str, tier: str | None = None, limit: int = 4) -> list[dict]:
+        """Cache lookup: questions already generated for this topic (+ optional tier).
+        Ordered randomly so repeat candidates on the same topic don't hear an
+        identical set every time."""
+        with self._cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            if tier:
+                cur.execute(
+                    "SELECT question, tier FROM topic_questions "
+                    "WHERE LOWER(topic) = LOWER(%s) AND tier = %s "
+                    "ORDER BY random() LIMIT %s",
+                    (topic, tier, limit),
+                )
+            else:
+                cur.execute(
+                    "SELECT question, tier FROM topic_questions "
+                    "WHERE LOWER(topic) = LOWER(%s) "
+                    "ORDER BY random() LIMIT %s",
+                    (topic, limit),
+                )
+            return [dict(row) for row in cur.fetchall()]
+
+    def insert_topic_questions(self, topic: str, rows: list[tuple[str, str]]) -> int:
+        """Insert freshly-generated (question, tier) pairs for a topic. Returns rows inserted."""
+        if not rows:
+            return 0
+        values = [(topic, question, tier) for question, tier in rows]
+        with self._cursor() as cur:
+            psycopg2.extras.execute_values(
+                cur,
+                "INSERT INTO topic_questions (topic, question, tier) VALUES %s",
+                values,
+            )
+        return len(values)
 
     # ── Role profiles ─────────────────────────────────────────────────────────
 

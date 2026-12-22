@@ -197,9 +197,12 @@ def generate_pdf_report(report_data: dict) -> bytes:
         
         behavioral_data = [
             ["Metric", "Value"],
-            ["Avg Confidence Score", f"{behavioral.get('avg_confidence_score', 0)}/100"],
-            ["Avg Speaking Rate", f"{behavioral.get('avg_speaking_rate', 0)} wpm"],
-            ["Avg Filler Rate", f"{behavioral.get('avg_filler_rate', 0)}%"],
+            # Typed answers have no pace, fillers or vocal confidence to measure.
+            *([
+                ["Avg Confidence Score", f"{behavioral.get('avg_confidence_score', 0)}/100"],
+                ["Avg Speaking Rate", f"{behavioral.get('avg_speaking_rate', 0)} wpm"],
+                ["Avg Filler Rate", f"{behavioral.get('avg_filler_rate', 0)}%"],
+            ] if behavioral.get("avg_speaking_rate") else []),
             ["Dominant Emotion", behavioral.get("dominant_emotion", "N/A").capitalize()],
             ["Dominant Sentiment", behavioral.get("dominant_sentiment", "N/A").capitalize()],
             ["Posture Issues", str(behavioral.get("posture_issues", 0))],

@@ -1,0 +1,88 @@
+import type { ComponentType } from "react";
+// Import, then export: the build setting that picks out single icons
+// (modularizeImports) can't follow a renamed `export ... from`.
+import {
+  Mic01Icon as InterviewIcon,
+  Building06Icon as CompanyIcon,
+  Briefcase01Icon as RoleIcon,
+  File01Icon as ResumeIcon,
+  UserIcon as ProfileIcon,
+  Menu01Icon as MenuIcon,
+  DashboardSquare01Icon as DashboardIcon,
+  FolderLibraryIcon as LibraryIcon,
+  ArrowDown01Icon as ChevronDownIcon,
+  Settings02Icon as SettingsIcon,
+  Add01Icon as PlusIcon,
+  Delete02Icon as TrashIcon,
+  Cancel01Icon as CloseIcon,
+  Download01Icon as DownloadIcon,
+  Upload01Icon as UploadIcon,
+  PencilEdit01Icon as EditIcon,
+  Search01Icon as SearchIcon,
+  ArrowRight01Icon as ArrowRightIcon,
+  ArrowLeft01Icon as ArrowLeftIcon,
+  ArrowUpRight01Icon as ArrowUpRightIcon,
+  CheckmarkCircle02Icon as CheckIcon,
+  Alert02Icon as AlertIcon,
+  Target01Icon as TargetIcon,
+  BookOpen01Icon as TopicsIcon,
+  SourceCodeIcon as CodeIcon,
+  SparklesIcon as SparkleIcon,
+  Award01Icon as AwardIcon,
+  Clock01Icon as ClockIcon,
+  CameraOff01Icon as CameraOffIcon,
+  ClosedCaptionIcon as CaptionsIcon,
+  KeyboardIcon,
+  SentIcon as SendIcon,
+  PlayIcon,
+  Mic01Icon as MicIcon,
+  MicOff01Icon as MicOffIcon,
+  CallEnd01Icon as EndCallIcon,
+} from "hugeicons-react";
+
+export type IconProps = {
+  size?: string | number;
+  className?: string;
+  strokeWidth?: number;
+};
+
+export type IconType = ComponentType<IconProps>;
+
+export {
+  InterviewIcon,
+  CompanyIcon,
+  RoleIcon,
+  ResumeIcon,
+  ProfileIcon,
+  MenuIcon,
+  DashboardIcon,
+  LibraryIcon,
+  ChevronDownIcon,
+  SettingsIcon,
+  PlusIcon,
+  TrashIcon,
+  CloseIcon,
+  DownloadIcon,
+  UploadIcon,
+  EditIcon,
+  SearchIcon,
+  ArrowRightIcon,
+  ArrowLeftIcon,
+  ArrowUpRightIcon,
+  CheckIcon,
+  AlertIcon,
+  TargetIcon,
+  TopicsIcon,
+  CodeIcon,
+  SparkleIcon,
+  AwardIcon,
+  ClockIcon,
+  CameraOffIcon,
+  CaptionsIcon,
+  KeyboardIcon,
+  SendIcon,
+  PlayIcon,
+  MicIcon,
+  MicOffIcon,
+  EndCallIcon,
+};

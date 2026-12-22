@@ -1,12 +1,14 @@
 import type React from "react";
 import type { Metadata } from "next";
-import { Inter, Instrument_Serif } from "next/font/google";
+import { Montserrat, Instrument_Serif } from "next/font/google";
 import { ClerkProvider } from "@clerk/nextjs";
-import ClerkUserSync from "../components/ClerkUserSync";
-import ResumeUploadModal from "../components/ResumeUploadModal";
+import ClerkUserSync from "@/components/ClerkUserSync";
 import "./globals.css";
 
-const inter = Inter({
+// Kept the CSS variable named "--font-inter" (dozens of call sites reference
+// it) even though it now loads Montserrat — repointing what the token
+// resolves to was a 2-file change vs. a mechanical rename across ~8 files.
+const inter = Montserrat({
   subsets: ["latin"],
   variable: "--font-inter",
   display: "swap",
@@ -39,7 +41,6 @@ export default function RootLayout({
       <body className="font-sans antialiased">
         <ClerkProvider>
           <ClerkUserSync />
-          <ResumeUploadModal />
           {children}
         </ClerkProvider>
       </body>

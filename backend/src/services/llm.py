@@ -120,6 +120,19 @@ def _extract_text(content) -> str:
     return str(content)
 
 
+# Models sometimes write a tool call out as text: end_interview(summary="...").
+_WRITTEN_TOOL_CALL = re.compile(
+    r"""`*\b(?:transition_phase|score_answer|adjust_difficulty|end_interview)\s*"""
+    r"""\((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^()"'])*\)`*"""
+)
+
+
+def spoken_text(content) -> str:
+    """The part of a reply meant for the candidate's ears."""
+    text = _extract_text(content).replace("[END_INTERVIEW]", "")
+    return _WRITTEN_TOOL_CALL.sub("", text).strip()
+
+
 def parse_json_object(text: str) -> dict:
     """Parse the JSON object in an LLM reply, tolerating fences and preamble.
 

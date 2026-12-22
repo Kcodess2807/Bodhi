@@ -4,8 +4,9 @@ import json
 import logging
 import os
 from datetime import datetime, timezone
+from itertools import pairwise
 
-from langchain_core.messages import SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
@@ -14,15 +15,49 @@ from src.memory import build_cross_section_context, compact_phase
 from src.prompts import (
     CLOSING_RULES,
     DEMO_RULES,
+    NEW_PHASE_RULES,
     build_jd_targeted_prompt,
     build_resume_based_prompt,
     build_system_prompt,
 )
-from src.services.llm import create_llm, invoke_live
-from src.state import DEMO_PHASE_CONFIG, PHASE_CONFIG, PHASES, InterviewState
+from src.services.llm import create_llm, invoke_live, spoken_text
+from src.state import (
+    DEMO_PHASE_CONFIG,
+    PHASE_CONFIG,
+    PHASES,
+    QUICK_DEMO_PHASE_CONFIG,
+    InterviewState,
+)
 from src.tools import ALL_TOOLS
 
 log = logging.getLogger("bodhi.graph")
+
+
+def _phase_config(state: dict) -> dict:
+    """Question limits for the current phase in this kind of session."""
+    configs = (
+        DEMO_PHASE_CONFIG if state.get("demo_mode")
+        else QUICK_DEMO_PHASE_CONFIG if state.get("quick_demo")
+        else PHASE_CONFIG
+    )
+    return configs[state["current_phase"]]
+
+
+def _at_limit(state: dict) -> bool:
+    """Whether this phase's last allowed answer is in. Only the short formats
+    enforce this; full interviews leave the pacing to the model.
+
+    Counts answers, not scores: the model often doesn't score small talk.
+    """
+    if not (state.get("demo_mode") or state.get("quick_demo")):
+        return False
+    phase = state["messages"][state.get("phase_start_index", 0):]
+    # An answer spoken in two halves is two messages, but follows one question.
+    answers = sum(
+        isinstance(a, AIMessage) and bool(spoken_text(a.content)) and isinstance(b, HumanMessage)
+        for a, b in pairwise(phase)
+    )
+    return answers >= _phase_config(state)["max_questions"]
 
 
 def _pop_next_question(state: dict, phase: str) -> str:
@@ -126,8 +161,12 @@ def _apply_tool_result(state: dict, kind: str, payload: str) -> dict:
         if not score["probe_reason"]:
             change["target_question"] = _pop_next_question(state, phase)
             change["queued_questions"] = state.get("queued_questions", {})
-        if state.get("demo_mode") and count >= DEMO_PHASE_CONFIG[phase]["max_questions"]:
-            change["should_end"] = True
+        if _at_limit(state):
+            if state.get("demo_mode") or phase == PHASES[-1]:
+                change["should_end"] = True
+            else:
+                following = PHASES[PHASES.index(phase) + 1]
+                change |= _apply_tool_result({**state, **change}, "TRANSITION:", following)
         log.info("[GRAPH] Scored %s Q%d: %s", phase, count, score["composite"])
         return change
 
@@ -232,11 +271,11 @@ def build_interview_graph(llm, checkpointer=None):
 
         # Phase timing info for prompt
         demo = bool(state.get("demo_mode"))
-        config = (DEMO_PHASE_CONFIG if demo else PHASE_CONFIG).get(phase, {})
+        config = _phase_config(state)
         persona = state.get("interviewer_persona") or "bodhi"
         q_count = state.get("phase_question_count", 0)
-        target_q = config.get("target_questions", 5)
-        max_q = config.get("max_questions", 7)
+        target_q = config["target_questions"]
+        max_q = config["max_questions"]
 
         if mode == "option_a":
             system = build_resume_based_prompt(
@@ -263,6 +302,7 @@ def build_interview_graph(llm, checkpointer=None):
                 questions_asked=q_count,
                 target_questions=target_q,
                 max_questions=max_q,
+                target_question=state.get("target_question", ""),
             )
         else:
             system = build_system_prompt(
@@ -285,10 +325,26 @@ def build_interview_graph(llm, checkpointer=None):
             )
         if demo:
             system += DEMO_RULES
+        messages = list(state["messages"])
+        model = model_with_tools
+        start = state.get("phase_start_index", 0)
         if state.get("should_end"):
             system += CLOSING_RULES
-        all_messages = [SystemMessage(content=system)] + list(state["messages"])
-        response = invoke_live(model_with_tools, all_messages)
+        elif start and not any(isinstance(m, AIMessage) for m in state["messages"][start:]):
+            # Said last, and without the score that ended the round: its "needs
+            # probing" note otherwise wins and the old topic carries on.
+            while not isinstance(messages[-1], HumanMessage):
+                messages.pop()
+            messages.append(HumanMessage(content=NEW_PHASE_RULES))
+            # With tools on offer the model can leave a round without asking anything.
+            model = llm.bind_tools(ALL_TOOLS, tool_choice="none")
+        elif _at_limit(state):
+            # Scoring the last answer is what moves the interview on. There is
+            # nothing to score in the goodbyes.
+            step = "end_interview" if phase == PHASES[-1] else "score_answer"
+            model = llm.bind_tools(ALL_TOOLS, tool_choice=step)
+        all_messages = [SystemMessage(content=system)] + messages
+        response = invoke_live(model, all_messages)
         return {"messages": [response]}
 
     tool_node = ToolNode(ALL_TOOLS)

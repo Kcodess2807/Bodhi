@@ -79,6 +79,13 @@ SINGLE-PHASE PRACTICE:
 - When you have enough signal, or reach the max question count, call end_interview.
 """
 
+NEW_PHASE_RULES = """
+THIS PHASE HAS JUST STARTED. The previous topic is closed: do not follow up on
+it, correct it or probe it, whatever the last answer was like. Acknowledge the
+answer in a few words, say what you are moving on to, and ask the first question
+of the CURRENT phase. Write only the words you will say; no tools this turn.
+"""
+
 CLOSING_RULES = """
 THE INTERVIEW IS OVER. Do not ask anything else and do not call any tool.
 Thank the candidate, mention one strength and one thing to work on, and say
@@ -183,7 +190,6 @@ RULES:
 - Your FIRST message in the intro phase must NOT be a question — greet and ask the candidate to introduce themselves.
 - When questions_asked reaches target_questions, consider transitioning to the next phase.
 - When questions_asked reaches max_questions, you MUST transition immediately.
-- If you receive "[continue]" as input, this means you just transitioned phases or the system needs you to speak. Immediately proceed with the first question or statement for the current phase. Do NOT ask the candidate to repeat anything.
 """
 
 
@@ -286,8 +292,20 @@ TOOLS:
 - end_interview: conclude the session with a debrief summary
 
 RULES:
-- If you receive "[continue]" as input, this means you just transitioned phases or the system needs you to speak. Immediately proceed with the first question or statement for the current phase. Do NOT ask the candidate to repeat anything.
 """
+
+
+def _target_question_block(target_question: str) -> str:
+    if not target_question:
+        return ""
+    return (
+        "TARGET QUESTION TO ASK NEXT:\n"
+        f"{target_question}\n\n"
+        "INSTRUCTIONS: You MUST ask the target question above in your own words. "
+        "However, if the candidate's last answer was vague or incomplete, you may "
+        "ask ONE unscripted follow-up question first. When satisfied with the "
+        "current topic, call score_answer, and you will receive the next target question."
+    )
 
 
 def build_jd_targeted_prompt(
@@ -302,6 +320,7 @@ def build_jd_targeted_prompt(
     questions_asked: int = 0,
     target_questions: int = 5,
     max_questions: int = 7,
+    target_question: str = "",
 ) -> str:
     """System prompt for option_b: Company/Role-Targeted Interview."""
     seniority = candidate_profile.get("seniority_level") or "mid"
@@ -389,6 +408,7 @@ INTERVIEW STYLE FOR THIS SENIORITY: {interview_style}
 
 PHASE INSTRUCTIONS:
 {phase_instructions}
+{_target_question_block(target_question)}
 {cross_block}
 {probe_block}
 
@@ -401,7 +421,6 @@ TOOLS:
 - end_interview: conclude with a hiring-lens debrief
 
 RULES:
-- If you receive "[continue]" as input, this means you just transitioned phases or the system needs you to speak. Immediately proceed with the first question or statement for the current phase. Do NOT ask the candidate to repeat anything.
 """
 
 
@@ -442,17 +461,7 @@ def build_system_prompt(
             f"{suggested_topics}"
         )
 
-    # Build target question block
-    target_question_block = ""
-    if target_question:
-        target_question_block = (
-            "TARGET QUESTION TO ASK NEXT:\n"
-            f"{target_question}\n\n"
-            "INSTRUCTIONS: You MUST ask the target question above in your own words. "
-            "However, if the candidate's last answer was vague or incomplete, you may "
-            "ask ONE unscripted follow-up question first. When satisfied with the "
-            "current topic, call score_answer, and you will receive the next target question."
-        )
+    target_question_block = _target_question_block(target_question)
 
     # Cross-section context from compacted phase memories
     cross_section_block = ""
